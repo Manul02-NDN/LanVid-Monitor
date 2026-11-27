@@ -1,0 +1,28 @@
+#pragma once
+
+#include <functional>
+#include <string>
+
+#include "app/app_state.hpp"
+#include "app/video_texture.hpp"
+#include "theme/studio_theme.hpp"
+
+namespace lvm::ui {
+
+struct MonitorViewCallbacks {
+    std::function<void(const std::string&)> on_select_source;
+    std::function<void()> on_request_idr;
+    std::function<void()> on_save_snapshot;
+    std::function<void()> on_toggle_fullscreen;
+    std::function<void()> on_open_sources_tab;
+    std::function<void()> on_copy_address;
+    std::function<void(float)> on_volume_changed;
+    std::function<void(bool)> on_mute_changed;
+    std::function<void(const std::string&)> on_audio_device_changed;
+};
+
+void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_t now_ms,
+                         const StudioPalette& pal, const StudioFonts& fonts,
+                         const MonitorViewCallbacks& cbs);
+
+}  // namespace lvm::ui

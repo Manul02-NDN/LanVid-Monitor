@@ -1,0 +1,83 @@
+name: LanVid Monitor CI (Backend + Native UI)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (arm64)
+            os: macos-15
+          - name: Windows (x64)
+            os: windows-2022
+          - name: Linux (Ubuntu 24.04 x86_64)
+            os: ubuntu-24.04
+
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout LanVid Monitor
+        uses: actions/checkout@v4
+
+      - name: Checkout LanVid SDK
+        uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/lanvid
+          path: _deps/lanvid
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+            libavcodec-dev libavutil-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev \
+            libgl1-mesa-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
+            libdbus-1-dev libudev-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja sdl3
+
+      - name: Build & Install LanVidSDK
+        shell: bash
+        run: |
+          cmake -S _deps/lanvid -B _deps/lanvid/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLANVID_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/_deps/lanvid-sdk"
+          cmake --build _deps/lanvid/build --parallel
+          cmake --install _deps/lanvid/build
+
+      - name: Configure & Build LanVid Monitor (Core + CLI + Native UI)
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLVM_BUILD_UI=ON \
+            -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+          cmake --build build --parallel
+
+      - name: Run Unit & Loopback Tests
+        shell: bash
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run ASan/UBSan Backend Tests (macOS & Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DLVM_BUILD_UI=OFF \
+            -DLVM_ENABLE_ASAN=ON \
+            -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+          cmake --build build-asan --parallel
+          ctest --test-dir build-asan --output-on-failure

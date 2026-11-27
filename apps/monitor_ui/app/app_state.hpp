@@ -1,0 +1,133 @@
+#pragma once
+// Shared UI state, telemetry ring buffer, and user interface preferences for LanVid Monitor UI.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "lanvid_monitor/monitor_types.h"
+
+namespace lvm::ui {
+
+enum class ActiveTab {
+    Monitor = 0,
+    Sources = 1,
+    Telemetry = 2
+};
+
+enum class UiLang {
+    Uk = 0,
+    En = 1
+};
+
+enum class UiThemeMode {
+    Dark = 0,
+    Light = 1
+};
+
+struct TelemetrySample {
+    float bitrate_mbps = 0.0f;
+    float latency_ms = 0.0f;
+    float loss_pct = 0.0f;
+    float fps = 0.0f;
+    bool glitch = false;
+};
+
+class TelemetryHistory {
+public:
+    static constexpr size_t kCapacity = 240;  // 60 seconds @ 4 Hz
+
+    void push(const TelemetrySample& s) {
+        if (samples_.size() >= kCapacity) samples_.pop_front();
+        samples_.push_back(s);
+        if (s.glitch) {
+            ++glitch_count_;
+            had_glitch_ = true;
+        }
+    }
+
+    void reset() {
+        samples_.clear();
+        glitch_count_ = 0;
+        had_glitch_ = false;
+    }
+
+    const std::deque<TelemetrySample>& samples() const noexcept { return samples_; }
+    uint64_t glitch_count() const noexcept { return glitch_count_; }
+    bool had_glitch() const noexcept { return had_glitch_; }
+
+private:
+    std::deque<TelemetrySample> samples_;
+    uint64_t glitch_count_ = 0;
+    bool had_glitch_ = false;
+};
+
+struct AppState {
+    ActiveTab tab = ActiveTab::Monitor;
+    UiLang lang = UiLang::Uk;
+    UiThemeMode theme = UiThemeMode::Dark;
+
+    float ui_scale = 1.0f;  // 0.75 .. 1.50 (matches - 100% + topbar pill)
+    bool fullscreen = false;
+    bool hud_pinned = false;
+    bool auto_save_config = true;
+
+    // Live cached snapshots refreshed at 4..10 Hz
+    LvmRuntimeInfo runtime_info{};
+    LvmTelemetry telemetry{};
+    LvmConfig config{};
+    std::vector<LvmSourceInfo> sources;
+    std::vector<LvmNetInterface> nics;
+    std::vector<LvmAudioDevice> audio_devices;
+    std::vector<LvmLanPeer> scanned_peers;
+    std::string qr_uri;
+
+    TelemetryHistory history;
+    uint64_t last_sample_ms = 0;
+    uint64_t last_sources_ms = 0;
+    uint64_t last_mouse_move_ms = 0;
+    uint64_t last_signal_lost_ms = 0;
+    uint64_t prev_concealed_frames = 0;
+
+    // Interactive forms / popovers
+    bool show_manual_modal = false;
+    bool show_qr_modal = false;
+    bool show_source_popover = false;
+    bool settings_net_open = true;
+    bool settings_sync_open = true;
+    float pending_telemetry_scroll_y = -1.0f;
+
+    char pin_ip_buf[64] = "";
+    int edit_video_port = 5006;
+    int edit_tally_port = 5022;
+
+    // Toast notification
+    std::string toast_text;
+    uint64_t toast_until_ms = 0;
+    bool toast_is_error = false;
+
+    void show_toast(const std::string& msg, uint64_t now_ms, bool is_error = false,
+                    uint64_t duration_ms = 2600) {
+        toast_text = msg;
+        toast_until_ms = now_ms + duration_ms;
+        toast_is_error = is_error;
+    }
+};
+
+// Prefers human-readable source name, falling back to slot label (e.g. "CAM 1") when
+// the source name is empty or just repeats the raw IP address.
+inline const char* format_source_display_name(const LvmSourceInfo& s) noexcept {
+    const bool name_is_ip =
+        (s.source_name[0] != '\0' && s.sender_ip[0] != '\0' && std::string_view(s.source_name) == s.sender_ip);
+    if (s.source_name[0] != '\0' && !name_is_ip) return s.source_name;
+    if (s.label[0] != '\0') return s.label;
+    if (s.source_name[0] != '\0') return s.source_name;
+    if (s.sender_ip[0] != '\0') return s.sender_ip;
+    return s.source_id;
+}
+
+}  // namespace lvm::ui
