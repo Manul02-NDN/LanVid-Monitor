@@ -1,0 +1,255 @@
+name: Release LanVid Monitor
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      v: ${{ steps.ver.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          V="$(sed -n 's/^[[:space:]]*VERSION[[:space:]]*\([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$V" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match CMakeLists.txt VERSION v$V" >&2
+            exit 1
+          fi
+
+  release-macos:
+    needs: version
+    runs-on: macos-15
+    env:
+      V: ${{ needs.version.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/lanvid
+          path: _deps/lanvid
+      - run: brew install cmake ninja sdl3
+      - name: Build LanVidSDK & LanVid Monitor
+        run: |
+          cmake -S _deps/lanvid -B _deps/lanvid/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DLANVID_SDK_COMPONENTS=VIDEO -DLANVID_SDK_CORE_ONLY=ON \
+            -DLANVID_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/_deps/lanvid-sdk"
+          cmake --build _deps/lanvid/build --parallel
+          cmake --install _deps/lanvid/build
+
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+      - name: Bundle LanVid Monitor.app, DMG & ZIP
+        run: |
+          APP="dist/dmg-stage/LanVid Monitor.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks"
+          cp build/apps/monitor_ui/LanVidMonitor "$APP/Contents/MacOS/LanVidMonitor"
+          cp build/lanvid_monitor_cli "$APP/Contents/MacOS/lanvid_monitor_cli"
+          cp -P build/liblanvid_monitor_core*.dylib "$APP/Contents/Frameworks/"
+          cp -P _deps/lanvid-sdk/lib/liblanvid_core*.dylib "$APP/Contents/Frameworks/"
+          SDL_LIB="$(brew --prefix sdl3)/lib/libSDL3.0.dylib"
+          cp "$SDL_LIB" "$APP/Contents/Frameworks/libSDL3.0.dylib"
+
+          for bin in "$APP/Contents/MacOS/LanVidMonitor" "$APP/Contents/MacOS/lanvid_monitor_cli"; do
+            install_name_tool -add_rpath "@executable_path/../Frameworks" "$bin" 2>/dev/null || true
+            for dep in $(otool -L "$bin" | awk 'NR>1 {print $1}' | grep -E 'libSDL3|liblanvid_monitor_core|liblanvid_core'); do
+              base="$(basename "$dep")"
+              install_name_tool -change "$dep" "@executable_path/../Frameworks/$base" "$bin" || true
+            done
+          done
+          for lib in "$APP/Contents/Frameworks/"*.dylib; do
+            [ -L "$lib" ] && continue
+            base="$(basename "$lib")"
+            install_name_tool -id "@rpath/$base" "$lib" || true
+            for dep in $(otool -L "$lib" | awk 'NR>1 {print $1}' | grep -E 'liblanvid_core|libSDL3'); do
+              dbase="$(basename "$dep")"
+              install_name_tool -change "$dep" "@loader_path/$dbase" "$lib" || true
+            done
+          done
+
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>LanVid Monitor</string>
+            <key>CFBundleDisplayName</key><string>LanVid Monitor</string>
+            <key>CFBundleIdentifier</key><string>com.lanvid.monitor</string>
+            <key>CFBundleExecutable</key><string>LanVidMonitor</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${V}</string>
+            <key>CFBundleVersion</key><string>${V}</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep --sign - "$APP"
+
+          ln -s /Applications dist/dmg-stage/Applications
+          hdiutil create -volname "LanVid Monitor v${V}" -srcfolder dist/dmg-stage -ov -format UDZO "dist/LanVid-Monitor-v${V}-macOS-arm64.dmg"
+          (cd dist/dmg-stage && ditto -c -k --sequesterRsrc "LanVid Monitor.app" "../LanVid-Monitor-v${V}-macOS-arm64.zip")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lanvid-monitor-macos
+          path: |
+            dist/LanVid-Monitor-v${{ needs.version.outputs.v }}-macOS-arm64.dmg
+            dist/LanVid-Monitor-v${{ needs.version.outputs.v }}-macOS-arm64.zip
+          if-no-files-found: error
+
+  release-windows:
+    needs: version
+    runs-on: windows-2022
+    env:
+      V: ${{ needs.version.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/lanvid
+          path: _deps/lanvid
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build LanVidSDK & LanVid Monitor
+        shell: bash
+        run: |
+          cmake -S _deps/lanvid -B _deps/lanvid/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DLANVID_SDK_COMPONENTS=VIDEO -DLANVID_SDK_CORE_ONLY=ON \
+            -DLANVID_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/_deps/lanvid-sdk"
+          cmake --build _deps/lanvid/build --parallel
+          cmake --install _deps/lanvid/build
+
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+      - name: Package Windows ZIP & Inno Setup Installer (.exe)
+        shell: pwsh
+        run: |
+          $stage = "dist\LanVid-Monitor-v$env:V-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build\apps\monitor_ui\LanVidMonitor.exe" "$stage\"
+          Copy-Item "build\lanvid_monitor_cli.exe" "$stage\"
+          Get-ChildItem "build" -Filter "*.dll" | Copy-Item -Destination $stage
+          Get-ChildItem "build\apps\monitor_ui" -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $stage
+          Get-ChildItem "_deps\lanvid-sdk\bin" -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $stage
+          Copy-Item "README.md" "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\LanVid-Monitor-v$env:V-Windows-x64.zip" -Force
+
+          $iss = @"
+          [Setup]
+          AppName=LanVid Monitor
+          AppVersion=$env:V
+          DefaultDirName={autopf}\LanVid Monitor
+          DefaultGroupName=LanVid Monitor
+          OutputDir=dist
+          OutputBaseFilename=LanVid-Monitor-v$env:V-Windows-x64-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+
+          [Files]
+          Source: "$stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+
+          [Icons]
+          Name: "{group}\LanVid Monitor"; Filename: "{app}\LanVidMonitor.exe"
+          Name: "{autodesktop}\LanVid Monitor"; Filename: "{app}\LanVidMonitor.exe"
+          "@
+          Set-Content -Path "installer.iss" -Value $iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lanvid-monitor-windows
+          path: |
+            dist/LanVid-Monitor-v${{ needs.version.outputs.v }}-Windows-x64.zip
+            dist/LanVid-Monitor-v${{ needs.version.outputs.v }}-Windows-x64-Setup.exe
+          if-no-files-found: error
+
+  release-linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      V: ${{ needs.version.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/lanvid
+          path: _deps/lanvid
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+            libavcodec-dev libavutil-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev \
+            libgl1-mesa-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
+            libdbus-1-dev libudev-dev
+      - name: Build, Test & Package Linux Archive (.tar.gz)
+        run: |
+          cmake -S _deps/lanvid -B _deps/lanvid/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DLANVID_SDK_COMPONENTS=VIDEO -DLANVID_SDK_CORE_ONLY=ON \
+            -DLANVID_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/_deps/lanvid-sdk"
+          cmake --build _deps/lanvid/build --parallel
+          cmake --install _deps/lanvid/build
+
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+          STAGE="dist/LanVid-Monitor-v${V}-Linux-x86_64"
+          mkdir -p "$STAGE/bin" "$STAGE/lib"
+          cp build/apps/monitor_ui/LanVidMonitor build/lanvid_monitor_cli "$STAGE/bin/"
+          cp -P build/liblanvid_monitor_core*.so* "$STAGE/lib/"
+          cp -P _deps/lanvid-sdk/lib/liblanvid_core*.so* "$STAGE/lib/" 2>/dev/null || true
+          cp README.md "$STAGE/"
+          cat > "$STAGE/install.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(cd "$(dirname "$0")" && pwd)"
+          PREFIX="${1:-$HOME/.local}"
+          mkdir -p "$PREFIX/bin" "$PREFIX/lib"
+          cp "$HERE/bin/"* "$PREFIX/bin/"
+          cp -P "$HERE/lib/"* "$PREFIX/lib/"
+          echo "[OK] Installed LanVid Monitor into $PREFIX"
+          EOF
+          chmod +x "$STAGE/install.sh"
+          tar -czf "dist/LanVid-Monitor-v${V}-Linux-x86_64.tar.gz" -C dist "LanVid-Monitor-v${V}-Linux-x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lanvid-monitor-linux
+          path: dist/LanVid-Monitor-v${{ needs.version.outputs.v }}-Linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    needs: [version, release-macos, release-linux, release-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - run: (cd release-assets && sha256sum * > SHA256SUMS.txt && ls -lh)
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: LanVid Monitor v${{ needs.version.outputs.v }}
+          body: |
+            Cross-platform native desktop monitor (`LanVidMonitor`), C++20/C ABI core SDK, and CLI for **LanVid Video Protocol v${{ needs.version.outputs.v }}**.
+
+            ### Assets
+            - **macOS (Apple Silicon):** `LanVid-Monitor-v${{ needs.version.outputs.v }}-macOS-arm64.dmg` & `.zip`
+            - **Windows (x64):** `LanVid-Monitor-v${{ needs.version.outputs.v }}-Windows-x64-Setup.exe` (installer) & `.zip`
+            - **Linux (x86_64):** `LanVid-Monitor-v${{ needs.version.outputs.v }}-Linux-x86_64.tar.gz` (with `install.sh`)
+          fail_on_unmatched_files: true
+          files: release-assets/*

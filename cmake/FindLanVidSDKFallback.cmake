@@ -19,6 +19,8 @@ endif()
 
 if(APPLE)
   list(APPEND _LVM_SDK_HINTS
+    "$ENV{HOME}/LanVid/lanvid/dist/LanVidSDK-v3.1.0"
+    "$ENV{HOME}/LanVid/lanvid/dist/LanVidCrossLinkSDK-v3.1.0"
     "$ENV{HOME}/LanVid/lanvid/dist/LanVidSDK-v3.0.0"
     "$ENV{HOME}/LanVid/lanvid/dist/LanVidCrossLinkSDK-v3.0.0"
     "/usr/local/LanVidSDK"
@@ -27,12 +29,14 @@ if(APPLE)
   )
 elseif(WIN32)
   list(APPEND _LVM_SDK_HINTS
+    "$ENV{USERPROFILE}/LanVid/lanvid/dist/LanVidSDK-v3.1.0"
     "$ENV{USERPROFILE}/LanVid/lanvid/dist/LanVidSDK-v3.0.0"
     "C:/Program Files/LanVidSDK"
     "C:/LanVidSDK"
   )
 else()
   list(APPEND _LVM_SDK_HINTS
+    "$ENV{HOME}/LanVid/lanvid/dist/LanVidSDK-v3.1.0"
     "$ENV{HOME}/LanVid/lanvid/dist/LanVidSDK-v3.0.0"
     "/usr/local/LanVidSDK"
     "/usr/local"

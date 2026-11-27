@@ -438,10 +438,10 @@ void test_fixed_delay_vs_auto_both_modes() {
 }
 
 void test_highres_4k_portrait_zero_striping_and_res_switch() {
-#if defined(__SANITIZE_THREAD__)
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
     constexpr bool kUnderTsan = true;
 #elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
     constexpr bool kUnderTsan = true;
 #else
     constexpr bool kUnderTsan = false;

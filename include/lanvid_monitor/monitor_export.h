@@ -6,11 +6,11 @@
 
 #include <stdint.h>
 
-#define LVM_VERSION_MAJOR 1
-#define LVM_VERSION_MINOR 0
+#define LVM_VERSION_MAJOR 3
+#define LVM_VERSION_MINOR 1
 #define LVM_VERSION_PATCH 0
-#define LVM_VERSION_STRING "1.0.0"
-#define LVM_ABI_VERSION 1
+#define LVM_VERSION_STRING "3.1.0"
+#define LVM_ABI_VERSION 3
 
 #if defined(_WIN32)
 #  if defined(LVM_BUILD_SHARED)

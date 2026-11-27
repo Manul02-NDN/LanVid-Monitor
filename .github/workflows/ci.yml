@@ -32,6 +32,12 @@ jobs:
           repository: Manul02-NDN/lanvid
           path: _deps/lanvid
 
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -52,6 +58,8 @@ jobs:
         run: |
           cmake -S _deps/lanvid -B _deps/lanvid/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DLANVID_SDK_COMPONENTS=VIDEO \
+            -DLANVID_SDK_CORE_ONLY=ON \
             -DLANVID_BUILD_TESTS=OFF \
             -DCMAKE_INSTALL_PREFIX="$PWD/_deps/lanvid-sdk"
           cmake --build _deps/lanvid/build --parallel
