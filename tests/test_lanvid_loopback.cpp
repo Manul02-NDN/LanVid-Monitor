@@ -358,6 +358,7 @@ void test_fixed_delay_vs_auto_both_modes() {
         lvm::Monitor mon;
         LvmConfig cfg = lvm::Monitor::default_config();
         cfg.mode = mode;
+        cfg.output_format = LVM_PIXEL_BGRA8888;
         cfg.video_port = 0;
         cfg.tally_port = 0;
         cfg.allow_ephemeral_port = 1;
@@ -461,6 +462,7 @@ void test_highres_4k_portrait_zero_striping_and_res_switch() {
         lvm::Monitor mon;
         LvmConfig cfg = lvm::Monitor::default_config();
         cfg.mode = LVM_MODE_MULTI_SOURCE_DEMUX;
+        cfg.output_format = LVM_PIXEL_BGRA8888;
         cfg.video_port = 0;
         cfg.tally_port = 0;
         cfg.allow_ephemeral_port = 1;
