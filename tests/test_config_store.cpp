@@ -92,6 +92,21 @@ int main() {
 
     fs::remove(tmp_path, ec);
 
+    // Hand-edited / externally generated config with \uXXXX escapes (Cyrillic + surrogate-pair emoji)
+    // must decode to UTF-8 instead of silently dropping every non-ASCII character.
+    {
+        const fs::path esc_path = fs::temp_directory_path() / "lanvid_monitor_test_cfg_esc.json";
+        if (FILE* f = std::fopen(esc_path.string().c_str(), "wb")) {
+            std::fputs("{\"device_name\": \"\\u041c\\u043e\\u043d\\u0456\\u0442\\u043e\\u0440 \\ud83c\\udfa5\"}", f);
+            std::fclose(f);
+        }
+        LvmConfig esc{};
+        lvm_config_default(&esc);
+        CHECK(lvm::ConfigStore::load(esc_path.string(), esc));
+        CHECK(std::strcmp(esc.device_name, "Монітор \xF0\x9F\x8E\xA5") == 0);
+        fs::remove(esc_path, ec);
+    }
+
     if (g_failures == 0) {
         std::printf("[PASS] test_config_store\n");
         return 0;

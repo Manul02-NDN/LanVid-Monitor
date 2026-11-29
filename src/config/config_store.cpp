@@ -48,6 +48,40 @@ void skip_ws(const std::string& s, size_t& i) {
     while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
 }
 
+// Appends code point `cp` as UTF-8.
+void append_utf8(std::string& out, unsigned cp) {
+    if (cp < 0x80) {
+        out.push_back(char(cp));
+    } else if (cp < 0x800) {
+        out.push_back(char(0xC0 | (cp >> 6)));
+        out.push_back(char(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(char(0xE0 | (cp >> 12)));
+        out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(char(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(char(0xF0 | (cp >> 18)));
+        out.push_back(char(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(char(0x80 | (cp & 0x3F)));
+    }
+}
+
+// Reads 4 hex digits at s[i..i+4); returns false on malformed input.
+bool read_hex4(const std::string& s, size_t i, unsigned& v) {
+    if (i + 4 > s.size()) return false;
+    v = 0;
+    for (size_t k = 0; k < 4; ++k) {
+        const char h = s[i + k];
+        v <<= 4;
+        if (h >= '0' && h <= '9') v |= unsigned(h - '0');
+        else if (h >= 'a' && h <= 'f') v |= unsigned(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') v |= unsigned(h - 'A' + 10);
+        else return false;
+    }
+    return true;
+}
+
 bool parse_json_string(const std::string& s, size_t& i, std::string& out) {
     if (i >= s.size() || s[i] != '"') return false;
     ++i;
@@ -66,10 +100,18 @@ bool parse_json_string(const std::string& s, size_t& i, std::string& out) {
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
                 case 'u': {
-                    if (i + 4 > s.size()) return false;
-                    const unsigned v = unsigned(std::strtoul(s.substr(i, 4).c_str(), nullptr, 16));
-                    if (v < 0x80) out.push_back(char(v));
+                    // Previously every non-ASCII \uXXXX (Cyrillic names, emoji) was silently dropped.
+                    unsigned v = 0;
+                    if (!read_hex4(s, i, v)) return false;
                     i += 4;
+                    if (v >= 0xD800 && v <= 0xDBFF && i + 6 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                        unsigned lo = 0;
+                        if (read_hex4(s, i + 2, lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                            v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00);
+                            i += 6;
+                        }
+                    }
+                    append_utf8(out, v);
                     break;
                 }
                 default: out.push_back(esc); break;
