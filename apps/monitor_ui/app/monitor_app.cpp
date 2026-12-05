@@ -304,7 +304,10 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
             state_.telemetry.width = video_tex_.width();
             state_.telemetry.height = video_tex_.height();
             state_.telemetry.fps = ullc_measured_fps_;
-            state_.telemetry.frames_decoded = cur_seq;
+            state_.telemetry.frames_total = cur_seq;
+            state_.telemetry.frames_delivered = cur_seq;
+            state_.telemetry.packets_total = ust.rx_packets;
+            state_.telemetry.fec_recovered = ust.fec_recovered_pkts;
             state_.telemetry.latency_p50_ms = ust.last_gpu_recon_us / 1000.0;
             state_.telemetry.effective_playout_ms = 0.0;
             state_.telemetry.playout_delay_ms = 0;

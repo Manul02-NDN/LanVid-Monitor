@@ -17,6 +17,9 @@
 #if defined(LVM_HAS_ULLC_D3D11)
 #include <ullc/d3d11_receiver.hpp>
 #endif
+#ifdef small
+#undef small
+#endif
 #endif
 
 #include <atomic>

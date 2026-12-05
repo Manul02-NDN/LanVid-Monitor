@@ -58,6 +58,10 @@ struct StudioPalette {
     bool is_dark = true;
 };
 
+#ifdef small
+#undef small
+#endif
+
 struct StudioFonts {
     ImFont* regular = nullptr;  // 14 px
     ImFont* small = nullptr;    // 12 px
