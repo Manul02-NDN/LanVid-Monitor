@@ -279,7 +279,7 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_
         const ImVec4 r = fit_aspect(ImVec2(vp0.x + 2.0f, vp0.y + 2.0f),
                                     ImVec2(vp1.x - 2.0f, vp1.y - 2.0f),
                                     video_tex.width(), video_tex.height());
-        dl->AddImage(reinterpret_cast<ImTextureID>(video_tex.texture()),
+        dl->AddImage(video_tex.imgui_texture_id(),
                      ImVec2(r.x, r.y), ImVec2(r.z, r.w));
 
         // Dim slightly with clear badge if signal was lost while holding last frame

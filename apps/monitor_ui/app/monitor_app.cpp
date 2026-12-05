@@ -15,7 +15,14 @@
 #include "views/telemetry_view.hpp"
 #include "views/top_bar_view.hpp"
 
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+#include <ullc/d3d11_receiver.hpp>
+#endif
+
 namespace lvm::ui {
+
+MonitorApp::MonitorApp() = default;
+MonitorApp::~MonitorApp() { shutdown(); }
 
 namespace {
 
@@ -156,6 +163,28 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
     state_.edit_tally_port = int(state_.telemetry.bound_tally_port ? state_.telemetry.bound_tally_port
                                                                    : cfg.tally_port);
     std::snprintf(state_.pin_ip_buf, sizeof(state_.pin_ip_buf), "%s", cfg.pinned_sender_ip);
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    if (opts.ullc_stream_id > 0) {
+        ullc_stream_id_ = opts.ullc_stream_id;
+        ullc_port_ = opts.ullc_port ? opts.ullc_port : 5100;
+        ullc_engine_ = std::make_unique<ullc::UllcD3d11ReceiverEngine>();
+        ullc::UllcD3d11ReceiverConfig ucfg{};
+        ucfg.stream_id = ullc_stream_id_;
+        ucfg.listen_port = ullc_port_;
+        ucfg.width = 1920;
+        ucfg.visible_height = 1080;
+        ucfg.obs_required_luid = d3d_adapter_luid_;
+        ucfg.is_obs_host = false;
+        ullc_engine_->start(ucfg);
+        state_.telemetry.bound_video_port = ullc_port_;
+        state_.edit_video_port = int(ullc_port_);
+    }
+#endif
+
+    if (opts.initial_fullscreen) {
+        set_fullscreen(true);
+    }
     return true;
 }
 
@@ -164,6 +193,12 @@ void MonitorApp::shutdown() {
         monitor_.save_config();
         save_ui_prefs();
     }
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    if (ullc_engine_) {
+        ullc_engine_->stop();
+        ullc_engine_.reset();
+    }
+#endif
     video_tex_.destroy();
     monitor_.stop();
     window_ = nullptr;
@@ -250,6 +285,38 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
         state_.sources = monitor_.list_sources();
         if (state_.qr_uri.empty()) state_.qr_uri = monitor_.connection_qr_uri();
 
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        if (ullc_engine_ && video_tex_.has_frame()) {
+            const auto ust = ullc_engine_->stats();
+            const uint64_t cur_seq = video_tex_.last_seq();
+            if (ullc_fps_prev_ms_ > 0 && now_ms > ullc_fps_prev_ms_ && cur_seq >= ullc_fps_prev_seq_) {
+                const double dt_s = double(now_ms - ullc_fps_prev_ms_) / 1000.0;
+                const double inst_fps = double(cur_seq - ullc_fps_prev_seq_) / dt_s;
+                ullc_measured_fps_ = (ullc_measured_fps_ < 1.0)
+                                         ? inst_fps
+                                         : (0.7 * ullc_measured_fps_ + 0.3 * inst_fps);
+            }
+            ullc_fps_prev_seq_ = cur_seq;
+            ullc_fps_prev_ms_ = now_ms;
+
+            state_.telemetry.state = LVM_STATE_STREAMING;
+            state_.telemetry.bound_video_port = ullc_port_;
+            state_.telemetry.width = video_tex_.width();
+            state_.telemetry.height = video_tex_.height();
+            state_.telemetry.fps = ullc_measured_fps_;
+            state_.telemetry.frames_decoded = cur_seq;
+            state_.telemetry.latency_p50_ms = ust.last_gpu_recon_us / 1000.0;
+            state_.telemetry.effective_playout_ms = 0.0;
+            state_.telemetry.playout_delay_ms = 0;
+            state_.telemetry.codec_is_hardware = 1;
+            std::snprintf(state_.telemetry.codec_name, sizeof(state_.telemetry.codec_name),
+                          "%s", ust.is_primary ? "ULLC D3D11 PRI" : "ULLC D3D11 SHM");
+            std::snprintf(state_.telemetry.active_source_name, sizeof(state_.telemetry.active_source_name),
+                          "ULLC #%u (%s)", unsigned(ullc_stream_id_),
+                          ust.effective_tally ? "ON AIR" : "PVW");
+        }
+#endif
+
         const bool glitch = (state_.telemetry.frames_concealed > state_.prev_concealed_frames) ||
                             (state_.telemetry.state == LVM_STATE_SIGNAL_LOST);
         state_.prev_concealed_frames = state_.telemetry.frames_concealed;
@@ -313,8 +380,30 @@ void MonitorApp::render_toast(uint64_t now_ms, const StudioPalette& pal) {
 }
 
 void MonitorApp::tick_and_render(uint64_t now_ms) {
-    // Upload latest GPU video frame immediately on every display refresh
-    video_tex_.update(renderer_, monitor_);
+    // Upload / acquire latest GPU video frame immediately on every display refresh
+#if defined(_WIN32)
+    if (d3d_dev_ && d3d_ctx_) {
+        bool updated_ullc = false;
+#if defined(LVM_HAS_ULLC_D3D11)
+        if (ullc_engine_) {
+            ullc::UllcSharedGpuSlot slot_desc{};
+            updated_ullc = video_tex_.update_ullc_d3d11(d3d_dev_, *ullc_engine_, &slot_desc);
+            if (video_tex_.has_frame()) {
+                state_.telemetry.state = LVM_STATE_STREAMING;
+                state_.telemetry.width = video_tex_.width();
+                state_.telemetry.height = video_tex_.height();
+            }
+            (void)updated_ullc;
+        } else
+#endif
+        {
+            video_tex_.update_d3d11(d3d_dev_, d3d_ctx_, monitor_);
+        }
+    } else
+#endif
+    {
+        video_tex_.update(renderer_, monitor_);
+    }
     refresh_backend_state(now_ms);
 
     const StudioPalette& pal = get_palette(state_.theme);

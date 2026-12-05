@@ -2,6 +2,13 @@
 
 #include <cstring>
 
+#if defined(_WIN32)
+#include <d3d11.h>
+#if defined(LVM_HAS_ULLC_D3D11)
+#include <ullc/d3d11_receiver.hpp>
+#endif
+#endif
+
 namespace lvm::ui {
 
 bool VideoTexture::update(SDL_Renderer* renderer, lvm::Monitor& monitor) {
@@ -30,8 +37,6 @@ bool VideoTexture::update(SDL_Renderer* renderer, lvm::Monitor& monitor) {
         pixel_format_ = v.pixel_format;
     }
 
-    // Prefer SDL_LockTexture direct staging upload honoring driver row pitch (zero extra staging
-    // copy and strictly immune to Metal/D3D11 row-alignment padding at arbitrary/4K resolutions).
     void* locked_pixels = nullptr;
     int locked_pitch = 0;
     const size_t row_bytes = size_t(v.width) * 4u;
@@ -62,9 +67,136 @@ bool VideoTexture::update(SDL_Renderer* renderer, lvm::Monitor& monitor) {
     return false;
 }
 
+#if defined(_WIN32)
+bool VideoTexture::update_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm::Monitor& monitor) {
+    if (!dev || !ctx) return false;
+    auto frame = monitor.acquire_latest_frame(last_seq_);
+    if (!frame) return false;
+
+    const LvmFrameView& v = frame.view();
+    if (!v.data || v.width <= 0 || v.height <= 0) return false;
+
+    const DXGI_FORMAT fmt =
+        (v.pixel_format == LVM_PIXEL_RGBA8888) ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    if (!dyn_tex_ || !dyn_srv_ || width_ != v.width || height_ != v.height || pixel_format_ != v.pixel_format) {
+        if (dyn_srv_) { dyn_srv_->Release(); dyn_srv_ = nullptr; }
+        if (dyn_tex_) { dyn_tex_->Release(); dyn_tex_ = nullptr; }
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = UINT(v.width);
+        td.Height = UINT(v.height);
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = fmt;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &dyn_tex_)) || !dyn_tex_) return false;
+        if (FAILED(dev->CreateShaderResourceView(dyn_tex_, nullptr, &dyn_srv_)) || !dyn_srv_) {
+            dyn_tex_->Release();
+            dyn_tex_ = nullptr;
+            return false;
+        }
+        width_ = v.width;
+        height_ = v.height;
+        pixel_format_ = v.pixel_format;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(dyn_tex_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    const size_t row_bytes = size_t(v.width) * 4u;
+    const size_t src_stride = (v.stride > 0) ? size_t(v.stride) : row_bytes;
+    auto* dst = static_cast<uint8_t*>(mapped.pData);
+    if (src_stride == size_t(mapped.RowPitch) && src_stride == row_bytes) {
+        std::memcpy(dst, v.data, row_bytes * size_t(v.height));
+    } else {
+        for (int y = 0; y < v.height; ++y) {
+            std::memcpy(dst + size_t(y) * size_t(mapped.RowPitch),
+                        v.data + size_t(y) * src_stride, row_bytes);
+        }
+    }
+    ctx->Unmap(dyn_tex_, 0);
+
+    active_srv_ = dyn_srv_;
+    active_kmt_handle_ = 0;
+    last_seq_ = v.frame_seq;
+    has_frame_ = true;
+    return true;
+}
+
+#if defined(LVM_HAS_ULLC_D3D11)
+bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverEngine& ullc_eng,
+                                     ullc::UllcSharedGpuSlot* out_slot) {
+    if (!dev) return false;
+    ullc::UllcSharedGpuSlot desc{};
+    if (!ullc_eng.acquire_latest_shared_frame(last_seq_, desc) ||
+        desc.dxgi_shared_handle == 0 || desc.width == 0 || desc.height == 0) {
+        return false;
+    }
+    if (out_slot) *out_slot = desc;
+
+    const uint32_t kmt_h = static_cast<uint32_t>(desc.dxgi_shared_handle);
+    int slot = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (opened_kmt_handle_[i] == kmt_h && shared_srv_[i] != nullptr) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        for (int i = 0; i < 3; ++i) {
+            if (shared_srv_[i] == nullptr) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            slot = int(replace_cursor_ % 3u);
+            ++replace_cursor_;
+            if (shared_srv_[slot]) { shared_srv_[slot]->Release(); shared_srv_[slot] = nullptr; }
+            if (shared_tex_[slot]) { shared_tex_[slot]->Release(); shared_tex_[slot] = nullptr; }
+            opened_kmt_handle_[slot] = 0;
+        }
+
+        const HANDLE h_shared = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(kmt_h));
+        if (FAILED(dev->OpenSharedResource(h_shared, __uuidof(ID3D11Texture2D),
+                                           reinterpret_cast<void**>(&shared_tex_[slot]))) ||
+            !shared_tex_[slot]) {
+            return false;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+        srvd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvd.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(shared_tex_[slot], &srvd, &shared_srv_[slot])) ||
+            !shared_srv_[slot]) {
+            shared_tex_[slot]->Release();
+            shared_tex_[slot] = nullptr;
+            return false;
+        }
+        opened_kmt_handle_[slot] = kmt_h;
+    }
+
+    active_srv_ = shared_srv_[slot];
+    active_kmt_handle_ = kmt_h;
+    width_ = int(desc.width);
+    height_ = int(desc.height);
+    last_seq_ = desc.frame_seq;
+    has_frame_ = true;
+    return true;
+}
+#endif
+#endif
+
 void VideoTexture::clear() {
     has_frame_ = false;
     last_seq_ = 0;
+#if defined(_WIN32)
+    active_srv_ = nullptr;
+#endif
+    active_kmt_handle_ = 0;
 }
 
 void VideoTexture::destroy() {
@@ -72,6 +204,17 @@ void VideoTexture::destroy() {
         SDL_DestroyTexture(tex_);
         tex_ = nullptr;
     }
+#if defined(_WIN32)
+    active_srv_ = nullptr;
+    if (dyn_srv_) { dyn_srv_->Release(); dyn_srv_ = nullptr; }
+    if (dyn_tex_) { dyn_tex_->Release(); dyn_tex_ = nullptr; }
+    for (int i = 0; i < 3; ++i) {
+        if (shared_srv_[i]) { shared_srv_[i]->Release(); shared_srv_[i] = nullptr; }
+        if (shared_tex_[i]) { shared_tex_[i]->Release(); shared_tex_[i] = nullptr; }
+        opened_kmt_handle_[i] = 0;
+    }
+#endif
+    active_kmt_handle_ = 0;
     width_ = 0;
     height_ = 0;
     pixel_format_ = -1;

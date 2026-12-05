@@ -37,7 +37,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
-add_library(lvm_imgui STATIC
+set(LVM_IMGUI_SOURCES
   "${imgui_SOURCE_DIR}/imgui.cpp"
   "${imgui_SOURCE_DIR}/imgui_draw.cpp"
   "${imgui_SOURCE_DIR}/imgui_tables.cpp"
@@ -45,11 +45,19 @@ add_library(lvm_imgui STATIC
   "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp"
 )
+if(WIN32)
+  list(APPEND LVM_IMGUI_SOURCES "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
+endif()
+
+add_library(lvm_imgui STATIC ${LVM_IMGUI_SOURCES})
 target_include_directories(lvm_imgui PUBLIC
   "${imgui_SOURCE_DIR}"
   "${imgui_SOURCE_DIR}/backends"
 )
 target_link_libraries(lvm_imgui PUBLIC SDL3::SDL3)
+if(WIN32)
+  target_link_libraries(lvm_imgui PUBLIC d3d11 dxgi d3dcompiler)
+endif()
 if(MSVC)
   target_compile_options(lvm_imgui PRIVATE /W0)
 else()
@@ -90,6 +98,18 @@ if(LVM_BUILD_SHARED)
   target_compile_definitions(lanvid_monitor_app PRIVATE LVM_USE_SHARED=1)
 else()
   target_link_libraries(lanvid_monitor_app PRIVATE lanvid_monitor_core_static lvm_imgui SDL3::SDL3)
+endif()
+
+if(WIN32 AND LVM_ENABLE_ULLC)
+  if(NOT TARGET ullc_d3d11_receiver AND EXISTS "${ULLC_CODEC_DIR}/CMakeLists.txt")
+    set(ULLC_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${ULLC_CODEC_DIR}" "${CMAKE_BINARY_DIR}/_ullc_codec" EXCLUDE_FROM_ALL)
+  endif()
+  if(TARGET ullc_d3d11_receiver)
+    target_link_libraries(lanvid_monitor_app PRIVATE ullc_d3d11_receiver)
+    target_compile_definitions(lanvid_monitor_app PRIVATE LVM_HAS_ULLC_D3D11=1)
+    message(STATUS "LanVidMonitor: enabled ULLC v12.2 D3D11 Zero-Copy + ALLOW_TEARING backend")
+  endif()
 endif()
 
 lvm_configure_target(lanvid_monitor_app)

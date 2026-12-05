@@ -1,10 +1,23 @@
-// LanVid Monitor — Native Cross-Platform Desktop UI (macOS Metal / Windows D3D11 / Linux Vulkan-OpenGL)
-// Zero-latency GPU video viewport + studio dark/light design system over lanvid_monitor_core.
+// LanVid Monitor — Native Cross-Platform Desktop UI
+//  - Windows x64: Native Direct3D 11 + DXGI 1.5 Flip-Model SwapChain with
+//    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING (Present(0, DXGI_PRESENT_ALLOW_TEARING)),
+//    discrete GPU selection (Radeon RX 570 / obs_required_luid), and zero-copy
+//    ULLC v12.2 3-slot KMT shared texture ring.
+//  - macOS / Linux: SDL_Renderer (Metal / Vulkan / OpenGL).
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
+
+#if defined(_WIN32)
+#include <d3d11.h>
+#include <dxgi1_5.h>
+#include <imgui_impl_dx11.h>
+#if defined(LVM_HAS_ULLC_D3D11)
+#include <ullc/d3d11_receiver.hpp>
+#endif
+#endif
 
 #include <atomic>
 #include <cmath>
@@ -12,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,8 +36,6 @@
 
 namespace {
 
-// Generates a crisp 16:9 studio broadcast color-bars + animated gradient test frame (BGRA8888)
-// used only when launched with --demo-loopback for visual verification.
 void fill_demo_frame(std::vector<uint8_t>& buf, int w, int h, int frame_idx, bool alt_palette) {
     buf.resize(size_t(w) * size_t(h) * 4u);
     static const uint8_t kBars[7][3] = {
@@ -67,6 +79,7 @@ void fill_demo_frame(std::vector<uint8_t>& buf, int w, int h, int frame_idx, boo
 }
 
 bool save_renderer_bmp(SDL_Renderer* renderer, const std::string& path) {
+    if (!renderer) return false;
     SDL_Surface* surf = SDL_RenderReadPixels(renderer, nullptr);
     if (!surf) return false;
     const bool ok = SDL_SaveBMP(surf, path.c_str());
@@ -74,12 +87,176 @@ bool save_renderer_bmp(SDL_Renderer* renderer, const std::string& path) {
     return ok;
 }
 
+#if defined(_WIN32)
+struct Win32D3d11Presenter {
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    IDXGISwapChain1* swap_chain = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    uint64_t adapter_luid = 0;
+    std::string adapter_name;
+    bool allow_tearing = false;
+    uint64_t tearing_presents = 0;
+
+    bool create_rtv() {
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        ID3D11Texture2D* back_buf = nullptr;
+        if (FAILED(swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                         reinterpret_cast<void**>(&back_buf))) ||
+            !back_buf) {
+            return false;
+        }
+        const HRESULT hr = device->CreateRenderTargetView(back_buf, nullptr, &rtv);
+        back_buf->Release();
+        return SUCCEEDED(hr) && rtv != nullptr;
+    }
+
+    bool init(SDL_Window* window, uint64_t preferred_luid) {
+        HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        if (!hwnd) return false;
+
+        IDXGIFactory2* fac2 = nullptr;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&fac2))) || !fac2) {
+            return false;
+        }
+
+        IDXGIFactory5* fac5 = nullptr;
+        if (SUCCEEDED(fac2->QueryInterface(__uuidof(IDXGIFactory5), reinterpret_cast<void**>(&fac5))) && fac5) {
+            BOOL tearing_ok = FALSE;
+            if (SUCCEEDED(fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                                                    &tearing_ok, sizeof(tearing_ok)))) {
+                allow_tearing = (tearing_ok == TRUE);
+            }
+            fac5->Release();
+        }
+
+        // Select preferred OBS LUID if published, else discrete GPU with max DedicatedVideoMemory (e.g. Radeon RX 570)
+        IDXGIAdapter1* best_adapter = nullptr;
+        SIZE_T best_vram = 0;
+        for (UINT idx = 0;; ++idx) {
+            IDXGIAdapter1* cand = nullptr;
+            if (fac2->EnumAdapters1(idx, &cand) == DXGI_ERROR_NOT_FOUND) break;
+            DXGI_ADAPTER_DESC1 desc{};
+            cand->GetDesc1(&desc);
+            if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+                cand->Release();
+                continue;
+            }
+            const uint64_t cand_luid =
+                (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32u) | uint64_t(desc.AdapterLuid.LowPart);
+            if (preferred_luid != 0 && cand_luid == preferred_luid) {
+                if (best_adapter) best_adapter->Release();
+                best_adapter = cand;
+                break;
+            }
+            if (!best_adapter || desc.DedicatedVideoMemory > best_vram) {
+                if (best_adapter) best_adapter->Release();
+                best_adapter = cand;
+                best_vram = desc.DedicatedVideoMemory;
+            } else {
+                cand->Release();
+            }
+        }
+
+        const D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+        D3D_FEATURE_LEVEL got_fl = D3D_FEATURE_LEVEL_11_0;
+        const HRESULT hr_dev = D3D11CreateDevice(
+            best_adapter,
+            best_adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+            nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            fls, 2, D3D11_SDK_VERSION,
+            &device, &got_fl, &ctx);
+
+        if (best_adapter) {
+            DXGI_ADAPTER_DESC1 desc{};
+            best_adapter->GetDesc1(&desc);
+            adapter_luid =
+                (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32u) | uint64_t(desc.AdapterLuid.LowPart);
+            char mb[256]{};
+            WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, mb, int(sizeof(mb)) - 1, nullptr, nullptr);
+            adapter_name = mb;
+            best_adapter->Release();
+        }
+
+        if (FAILED(hr_dev) || !device || !ctx) {
+            fac2->Release();
+            shutdown();
+            return false;
+        }
+
+        IDXGIDevice1* dxgi_dev1 = nullptr;
+        if (SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice1), reinterpret_cast<void**>(&dxgi_dev1))) &&
+            dxgi_dev1) {
+            dxgi_dev1->SetMaximumFrameLatency(1);
+            dxgi_dev1->Release();
+        }
+
+        int w = 1360, h = 840;
+        SDL_GetWindowSizeInPixels(window, &w, &h);
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        sd.Width = UINT(std::max(1, w));
+        sd.Height = UINT(std::max(1, h));
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2;
+        sd.Scaling = DXGI_SCALING_NONE;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        sd.Flags = allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+
+        HRESULT hr_sc = fac2->CreateSwapChainForHwnd(device, hwnd, &sd, nullptr, nullptr, &swap_chain);
+        if (FAILED(hr_sc)) {
+            sd.Scaling = DXGI_SCALING_STRETCH;
+            hr_sc = fac2->CreateSwapChainForHwnd(device, hwnd, &sd, nullptr, nullptr, &swap_chain);
+        }
+        fac2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        fac2->Release();
+
+        if (FAILED(hr_sc) || !swap_chain || !create_rtv()) {
+            shutdown();
+            return false;
+        }
+        return true;
+    }
+
+    void resize(int w, int h) {
+        if (!swap_chain || w <= 0 || h <= 0) return;
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        swap_chain->ResizeBuffers(0, UINT(w), UINT(h), DXGI_FORMAT_UNKNOWN,
+                                  allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
+        create_rtv();
+    }
+
+    HRESULT present() {
+        if (!swap_chain) return E_FAIL;
+        const UINT flags = allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        const HRESULT hr = swap_chain->Present(0, flags);
+        if (SUCCEEDED(hr) && allow_tearing) {
+            ++tearing_presents;
+        }
+        return hr;
+    }
+
+    void shutdown() {
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        if (swap_chain) { swap_chain->Release(); swap_chain = nullptr; }
+        if (ctx) { ctx->Release(); ctx = nullptr; }
+        if (device) { device->Release(); device = nullptr; }
+    }
+};
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
     lvm::ui::AppLaunchOptions opts;
     bool demo_loopback = false;
     std::string capture_dir;
+    double run_seconds = 0.0;
+    std::string stats_out_path;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -96,6 +273,19 @@ int main(int argc, char** argv) {
             else opts.initial_tab = lvm::ui::ActiveTab::Monitor;
         } else if (arg == "--port" && i + 1 < argc) {
             opts.override_video_port = uint16_t(std::atoi(argv[++i]));
+        } else if (arg == "--ullc-stream" && i + 1 < argc) {
+            opts.ullc_stream_id = uint16_t(std::max(1, std::atoi(argv[++i])));
+            opts.disable_config_io = true;
+        } else if (arg == "--ullc-port" && i + 1 < argc) {
+            opts.ullc_port = uint16_t(std::atoi(argv[++i]));
+            if (opts.ullc_stream_id == 0) opts.ullc_stream_id = 1;
+            opts.disable_config_io = true;
+        } else if (arg == "--fullscreen") {
+            opts.initial_fullscreen = true;
+        } else if (arg == "--run-seconds" && i + 1 < argc) {
+            run_seconds = std::atof(argv[++i]);
+        } else if (arg == "--stats-out" && i + 1 < argc) {
+            stats_out_path = argv[++i];
         } else if (arg == "--no-audio") {
             opts.disable_audio = true;
         } else if (arg == "--demo-loopback") {
@@ -123,28 +313,67 @@ int main(int argc, char** argv) {
     }
     SDL_SetWindowMinimumSize(window, 920, 580);
 
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
-    if (!renderer) {
-        std::fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
+    SDL_Renderer* renderer = nullptr;
+    bool using_native_d3d11 = false;
+#if defined(_WIN32)
+    Win32D3d11Presenter d3d11_pres;
+    uint64_t preferred_obs_luid = 0;
+#if defined(LVM_HAS_ULLC_D3D11)
+    {
+        ullc::UllcSharedTdmaRegistry tdma_probe;
+        if (tdma_probe.open()) {
+            LARGE_INTEGER qpc{}, freq{};
+            QueryPerformanceFrequency(&freq);
+            QueryPerformanceCounter(&qpc);
+            const uint64_t now_ns =
+                (freq.QuadPart > 0)
+                    ? uint64_t((double(qpc.QuadPart) * 1e9) / double(freq.QuadPart))
+                    : 0ull;
+            preferred_obs_luid = tdma_probe.query_obs_required_luid(now_ns);
+        }
     }
-    SDL_SetRenderVSync(renderer, 1);
+#endif
+    if (capture_dir.empty() && d3d11_pres.init(window, preferred_obs_luid)) {
+        using_native_d3d11 = true;
+    }
+#endif
+
+    if (!using_native_d3d11) {
+        renderer = SDL_CreateRenderer(window, nullptr);
+        if (!renderer) {
+            std::fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return 1;
+        }
+        SDL_SetRenderVSync(renderer, 1);
+    }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = nullptr;  // Layout is strictly managed by our studio design system
+    io.IniFilename = nullptr;
 
-    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
-    ImGui_ImplSDLRenderer3_Init(renderer);
+#if defined(_WIN32)
+    if (using_native_d3d11) {
+        ImGui_ImplSDL3_InitForD3D(window);
+        ImGui_ImplDX11_Init(d3d11_pres.device, d3d11_pres.ctx);
+    } else
+#endif
+    {
+        ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+        ImGui_ImplSDLRenderer3_Init(renderer);
+    }
 
     lvm::ui::MonitorApp app;
+#if defined(_WIN32)
+    if (using_native_d3d11) {
+        app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid);
+    }
+#endif
     app.init(window, renderer, opts);
 
-    // Optional built-in 2-source loopback generator for automated visual verification
     std::atomic<bool> stop_demo{false};
     std::thread demo_thread;
     if (demo_loopback) {
@@ -178,6 +407,7 @@ int main(int argc, char** argv) {
 
     bool running = true;
     int frame_count = 0;
+    const uint64_t start_ticks_ms = SDL_GetTicks();
     if (!capture_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(capture_dir, ec);
@@ -185,6 +415,9 @@ int main(int argc, char** argv) {
 
     while (running) {
         const uint64_t now_ms = SDL_GetTicks();
+        if (run_seconds > 0.0 && double(now_ms - start_ticks_ms) >= run_seconds * 1000.0) {
+            break;
+        }
 
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -194,10 +427,15 @@ int main(int argc, char** argv) {
                 ev.window.windowID == SDL_GetWindowID(window)) {
                 running = false;
             }
+#if defined(_WIN32)
+            if (using_native_d3d11 && ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
+                ev.window.windowID == SDL_GetWindowID(window)) {
+                d3d11_pres.resize(ev.window.data1, ev.window.data2);
+            }
+#endif
             app.handle_sdl_event(ev, now_ms);
         }
 
-        // Automated screenshot capture sequence across tabs, settings cards & both themes when requested
         if (!capture_dir.empty()) {
             if (frame_count == 55) {
                 app.set_tab(lvm::ui::ActiveTab::Monitor);
@@ -220,7 +458,14 @@ int main(int argc, char** argv) {
             }
         }
 
-        ImGui_ImplSDLRenderer3_NewFrame();
+#if defined(_WIN32)
+        if (using_native_d3d11) {
+            ImGui_ImplDX11_NewFrame();
+        } else
+#endif
+        {
+            ImGui_ImplSDLRenderer3_NewFrame();
+        }
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
@@ -228,37 +473,95 @@ int main(int argc, char** argv) {
 
         ImGui::Render();
         const auto& pal = lvm::ui::get_palette(app.state().theme);
-        SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
-        SDL_SetRenderDrawColorFloat(renderer, pal.bg_canvas.x, pal.bg_canvas.y, pal.bg_canvas.z, 1.0f);
-        SDL_RenderClear(renderer);
-        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
 
-        if (!capture_dir.empty()) {
-            if (frame_count == 65) save_renderer_bmp(renderer, capture_dir + "/01_monitor_dark_uk.bmp");
-            else if (frame_count == 85) save_renderer_bmp(renderer, capture_dir + "/02_sources_dark_uk.bmp");
-            else if (frame_count == 105) save_renderer_bmp(renderer, capture_dir + "/03_telemetry_dark_uk.bmp");
-            else if (frame_count == 120) save_renderer_bmp(renderer, capture_dir + "/04_settings_dark_uk.bmp");
-            else if (frame_count == 137) save_renderer_bmp(renderer, capture_dir + "/05_monitor_light_uk.bmp");
-            else if (frame_count == 154) save_renderer_bmp(renderer, capture_dir + "/06_telemetry_light_en.bmp");
-            else if (frame_count == 170) {
-                save_renderer_bmp(renderer, capture_dir + "/07_settings_light_en.bmp");
-                running = false;
+#if defined(_WIN32)
+        if (using_native_d3d11) {
+            const float clear_col[4] = {pal.bg_canvas.x, pal.bg_canvas.y, pal.bg_canvas.z, 1.0f};
+            d3d11_pres.ctx->OMSetRenderTargets(1, &d3d11_pres.rtv, nullptr);
+            d3d11_pres.ctx->ClearRenderTargetView(d3d11_pres.rtv, clear_col);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            const HRESULT hr_p = d3d11_pres.present();
+            if (hr_p == DXGI_STATUS_OCCLUDED) {
+                SDL_Delay(5);
+            } else if (!app.video_texture().has_frame()) {
+                SDL_Delay(2);
+            } else {
+                // Sub-millisecond tear-free/low-latency pacing (~500-1000 Hz poll of SHM slot)
+                SDL_Delay(1);
             }
-        }
+        } else
+#endif
+        {
+            SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+            SDL_SetRenderDrawColorFloat(renderer, pal.bg_canvas.x, pal.bg_canvas.y, pal.bg_canvas.z, 1.0f);
+            SDL_RenderClear(renderer);
+            ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
 
-        SDL_RenderPresent(renderer);
+            if (!capture_dir.empty()) {
+                if (frame_count == 65) save_renderer_bmp(renderer, capture_dir + "/01_monitor_dark_uk.bmp");
+                else if (frame_count == 85) save_renderer_bmp(renderer, capture_dir + "/02_sources_dark_uk.bmp");
+                else if (frame_count == 105) save_renderer_bmp(renderer, capture_dir + "/03_telemetry_dark_uk.bmp");
+                else if (frame_count == 120) save_renderer_bmp(renderer, capture_dir + "/04_settings_dark_uk.bmp");
+                else if (frame_count == 137) save_renderer_bmp(renderer, capture_dir + "/05_monitor_light_uk.bmp");
+                else if (frame_count == 154) save_renderer_bmp(renderer, capture_dir + "/06_telemetry_light_en.bmp");
+                else if (frame_count == 170) {
+                    save_renderer_bmp(renderer, capture_dir + "/07_settings_light_en.bmp");
+                    running = false;
+                }
+            }
+            SDL_RenderPresent(renderer);
+        }
         ++frame_count;
+    }
+
+    if (!stats_out_path.empty()) {
+        std::ofstream out(stats_out_path, std::ios::trunc);
+        if (out.is_open()) {
+            out << "render_frames=" << frame_count << "\n";
+            out << "video_has_frame=" << (app.video_texture().has_frame() ? 1 : 0) << "\n";
+            out << "video_last_seq=" << app.video_texture().last_seq() << "\n";
+            out << "video_kmt_handle=0x" << std::hex << app.video_texture().active_shared_kmt_handle()
+                << std::dec << "\n";
+#if defined(_WIN32)
+            out << "using_native_d3d11=" << (using_native_d3d11 ? 1 : 0) << "\n";
+            out << "adapter_name=" << d3d11_pres.adapter_name << "\n";
+            out << "adapter_luid=0x" << std::hex << d3d11_pres.adapter_luid << std::dec << "\n";
+            out << "allow_tearing=" << (d3d11_pres.allow_tearing ? 1 : 0) << "\n";
+            out << "tearing_presents=" << d3d11_pres.tearing_presents << "\n";
+#if defined(LVM_HAS_ULLC_D3D11)
+            if (auto* ue = app.ullc_engine()) {
+                const auto ust = ue->stats();
+                out << "ullc_is_primary=" << (ust.is_primary ? 1 : 0) << "\n";
+                out << "ullc_rx_packets=" << ust.rx_packets << "\n";
+                out << "ullc_frames_reconstructed=" << ust.frames_reconstructed << "\n";
+                out << "ullc_effective_tally=" << unsigned(ust.effective_tally) << "\n";
+                out << "ullc_active_tdma_hold_us=" << ust.active_tdma_hold_us << "\n";
+                out << "ullc_takeover_events=" << ust.takeover_events << "\n";
+            }
+#endif
+#endif
+        }
     }
 
     stop_demo.store(true, std::memory_order_release);
     if (demo_thread.joinable()) demo_thread.join();
 
     app.shutdown();
-    ImGui_ImplSDLRenderer3_Shutdown();
+#if defined(_WIN32)
+    if (using_native_d3d11) {
+        ImGui_ImplDX11_Shutdown();
+    } else
+#endif
+    {
+        ImGui_ImplSDLRenderer3_Shutdown();
+    }
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
 
-    SDL_DestroyRenderer(renderer);
+#if defined(_WIN32)
+    d3d11_pres.shutdown();
+#endif
+    if (renderer) SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return 0;
