@@ -307,6 +307,8 @@ int main(int argc, char** argv) {
             opts.ullc_port = uint16_t(std::atoi(argv[++i]));
             if (opts.ullc_stream_id == 0) opts.ullc_stream_id = 1;
             opts.disable_config_io = true;
+        } else if (arg == "--ullc-audit-hash") {
+            opts.ullc_audit_hash = true;
         } else if (arg == "--fullscreen") {
             opts.initial_fullscreen = true;
         } else if (arg == "--run-seconds" && i + 1 < argc) {

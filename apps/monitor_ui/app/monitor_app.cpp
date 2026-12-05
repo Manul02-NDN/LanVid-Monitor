@@ -176,6 +176,7 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         ucfg.visible_height = 1080;
         ucfg.obs_required_luid = d3d_adapter_luid_;
         ucfg.is_obs_host = false;
+        ucfg.compute_slot_hash = opts.ullc_audit_hash;
         ullc_engine_->start(ucfg);
         state_.telemetry.bound_video_port = ullc_port_;
         state_.edit_video_port = int(ullc_port_);

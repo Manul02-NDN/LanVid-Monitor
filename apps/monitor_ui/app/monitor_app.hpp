@@ -35,6 +35,7 @@ struct AppLaunchOptions {
     bool initial_fullscreen = false;
     uint16_t ullc_stream_id = 0;  // >0 enables ULLC v12.2 zero-copy D3D11 receiver
     uint16_t ullc_port = 5100;
+    bool ullc_audit_hash = false;
 };
 
 class MonitorApp {
