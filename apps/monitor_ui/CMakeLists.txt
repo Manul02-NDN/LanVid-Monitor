@@ -96,6 +96,13 @@ target_include_directories(lanvid_monitor_app PRIVATE
 if(LVM_BUILD_SHARED)
   target_link_libraries(lanvid_monitor_app PRIVATE lanvid_monitor_core lvm_imgui SDL3::SDL3)
   target_compile_definitions(lanvid_monitor_app PRIVATE LVM_USE_SHARED=1)
+  if(WIN32)
+    add_custom_command(TARGET lanvid_monitor_app POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:lanvid_monitor_core>
+        $<TARGET_FILE_DIR:lanvid_monitor_app>
+    )
+  endif()
 else()
   target_link_libraries(lanvid_monitor_app PRIVATE lanvid_monitor_core_static lvm_imgui SDL3::SDL3)
 endif()

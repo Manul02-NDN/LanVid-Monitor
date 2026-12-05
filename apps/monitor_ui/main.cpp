@@ -95,10 +95,12 @@ struct Win32D3d11Presenter {
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
     IDXGISwapChain1* swap_chain = nullptr;
+    ID3D11Texture2D* offscreen_tex = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
     uint64_t adapter_luid = 0;
     std::string adapter_name;
     bool allow_tearing = false;
+    bool headless_session0 = false;
     uint64_t tearing_presents = 0;
 
     bool create_rtv() {
@@ -117,7 +119,6 @@ struct Win32D3d11Presenter {
     bool init(SDL_Window* window, uint64_t preferred_luid) {
         HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(
             SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-        if (!hwnd) return false;
 
         IDXGIFactory2* fac2 = nullptr;
         if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&fac2))) || !fac2) {
@@ -210,18 +211,36 @@ struct Win32D3d11Presenter {
         sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         sd.Flags = allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 
-        HRESULT hr_sc = fac2->CreateSwapChainForHwnd(device, hwnd, &sd, nullptr, nullptr, &swap_chain);
-        if (FAILED(hr_sc)) {
+        HRESULT hr_sc = hwnd ? fac2->CreateSwapChainForHwnd(device, hwnd, &sd, nullptr, nullptr, &swap_chain) : E_FAIL;
+        if (FAILED(hr_sc) && hwnd) {
             sd.Scaling = DXGI_SCALING_STRETCH;
             hr_sc = fac2->CreateSwapChainForHwnd(device, hwnd, &sd, nullptr, nullptr, &swap_chain);
         }
-        fac2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        if (hwnd) fac2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
         fac2->Release();
 
-        if (FAILED(hr_sc) || !swap_chain || !create_rtv()) {
+        if (SUCCEEDED(hr_sc) && swap_chain && create_rtv()) {
+            return true;
+        }
+
+        // Session-0 / headless SSH fallback: keep hardware discrete GPU device (`Radeon RX 570`)
+        // with an offscreen BGRA8 render target so D3D11 ImGui + Zero-Copy OpenSharedResource run natively!
+        if (swap_chain) { swap_chain->Release(); swap_chain = nullptr; }
+        D3D11_TEXTURE2D_DESC otd{};
+        otd.Width = sd.Width;
+        otd.Height = sd.Height;
+        otd.MipLevels = 1;
+        otd.ArraySize = 1;
+        otd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        otd.SampleDesc.Count = 1;
+        otd.Usage = D3D11_USAGE_DEFAULT;
+        otd.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(device->CreateTexture2D(&otd, nullptr, &offscreen_tex)) || !offscreen_tex ||
+            FAILED(device->CreateRenderTargetView(offscreen_tex, nullptr, &rtv)) || !rtv) {
             shutdown();
             return false;
         }
+        headless_session0 = true;
         return true;
     }
 
@@ -234,6 +253,10 @@ struct Win32D3d11Presenter {
     }
 
     HRESULT present() {
+        if (headless_session0) {
+            ctx->Flush();
+            return S_OK;
+        }
         if (!swap_chain) return E_FAIL;
         const UINT flags = allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
         const HRESULT hr = swap_chain->Present(0, flags);
@@ -245,6 +268,7 @@ struct Win32D3d11Presenter {
 
     void shutdown() {
         if (rtv) { rtv->Release(); rtv = nullptr; }
+        if (offscreen_tex) { offscreen_tex->Release(); offscreen_tex = nullptr; }
         if (swap_chain) { swap_chain->Release(); swap_chain = nullptr; }
         if (ctx) { ctx->Release(); ctx = nullptr; }
         if (device) { device->Release(); device = nullptr; }
@@ -303,8 +327,11 @@ int main(int argc, char** argv) {
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
-        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
-        return 1;
+        SDL_SetHint(SDL_HINT_VIDEODRIVER, "offscreen");
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+            std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+            return 1;
+        }
     }
 
     const SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
