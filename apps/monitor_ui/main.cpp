@@ -102,6 +102,9 @@ struct Win32D3d11Presenter {
     bool allow_tearing = false;
     bool headless_session0 = false;
     uint64_t tearing_presents = 0;
+    uint64_t event_wake_presents = 0;
+    uint32_t display_hz = 0;
+    uint32_t display_max_hz = 0;
 
     bool create_rtv() {
         if (rtv) { rtv->Release(); rtv = nullptr; }
@@ -123,6 +126,22 @@ struct Win32D3d11Presenter {
         IDXGIFactory2* fac2 = nullptr;
         if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&fac2))) || !fac2) {
             return false;
+        }
+
+        DEVMODEW dm_cur{};
+        dm_cur.dmSize = sizeof(dm_cur);
+        if (::EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm_cur)) {
+            display_hz = dm_cur.dmDisplayFrequency;
+            display_max_hz = display_hz;
+            DEVMODEW dm_it{};
+            dm_it.dmSize = sizeof(dm_it);
+            for (DWORD mi = 0; ::EnumDisplaySettingsW(nullptr, mi, &dm_it); ++mi) {
+                if (dm_it.dmPelsWidth == dm_cur.dmPelsWidth &&
+                    dm_it.dmPelsHeight == dm_cur.dmPelsHeight &&
+                    dm_it.dmDisplayFrequency > display_max_hz) {
+                    display_max_hz = dm_it.dmDisplayFrequency;
+                }
+            }
         }
 
         IDXGIFactory5* fac5 = nullptr;
@@ -515,10 +534,19 @@ int main(int argc, char** argv) {
             const HRESULT hr_p = d3d11_pres.present();
             if (hr_p == DXGI_STATUS_OCCLUDED) {
                 SDL_Delay(5);
-            } else if (!app.video_texture().has_frame()) {
+            } else
+#if defined(LVM_HAS_ULLC_D3D11)
+            if (auto* ue = app.ullc_engine()) {
+                if (!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)) {
+                    if (ue->wait_for_shared_frame(app.video_texture().last_seq(), 16u)) {
+                        ++d3d11_pres.event_wake_presents;
+                    }
+                }
+            } else
+#endif
+            if (!app.video_texture().has_frame()) {
                 SDL_Delay(2);
             } else {
-                // Sub-millisecond tear-free/low-latency pacing (~500-1000 Hz poll of SHM slot)
                 SDL_Delay(1);
             }
         } else
@@ -560,12 +588,16 @@ int main(int argc, char** argv) {
             out << "adapter_luid=0x" << std::hex << d3d11_pres.adapter_luid << std::dec << "\n";
             out << "allow_tearing=" << (d3d11_pres.allow_tearing ? 1 : 0) << "\n";
             out << "tearing_presents=" << d3d11_pres.tearing_presents << "\n";
+            out << "event_wake_presents=" << d3d11_pres.event_wake_presents << "\n";
+            out << "display_hz=" << d3d11_pres.display_hz << "\n";
+            out << "display_max_hz=" << d3d11_pres.display_max_hz << "\n";
 #if defined(LVM_HAS_ULLC_D3D11)
             if (auto* ue = app.ullc_engine()) {
                 const auto ust = ue->stats();
                 out << "ullc_is_primary=" << (ust.is_primary ? 1 : 0) << "\n";
                 out << "ullc_rx_packets=" << ust.rx_packets << "\n";
                 out << "ullc_frames_reconstructed=" << ust.frames_reconstructed << "\n";
+                out << "ullc_frame_event_signals=" << ust.frame_event_signals << "\n";
                 out << "ullc_effective_tally=" << unsigned(ust.effective_tally) << "\n";
                 out << "ullc_active_tdma_hold_us=" << ust.active_tdma_hold_us << "\n";
                 out << "ullc_takeover_events=" << ust.takeover_events << "\n";
