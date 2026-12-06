@@ -45,7 +45,10 @@ public:
 
     bool init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunchOptions& opts);
 #if defined(_WIN32)
-    void set_d3d11_context(ID3D11Device* dev, ID3D11DeviceContext* ctx, uint64_t adapter_luid) noexcept {
+    void set_d3d11_context(ID3D11Device* dev, ID3D11DeviceContext* ctx, uint64_t adapter_luid) {
+        if (d3d_dev_ != dev) {
+            video_tex_.destroy();
+        }
         d3d_dev_ = dev;
         d3d_ctx_ = ctx;
         d3d_adapter_luid_ = adapter_luid;

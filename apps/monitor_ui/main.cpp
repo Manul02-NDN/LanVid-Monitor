@@ -516,7 +516,7 @@ int main(int argc, char** argv) {
             if (auto* ue_chk = app.ullc_engine()) {
                 const uint64_t eng_luid = ue_chk->stats().adapter_luid;
                 if (eng_luid != 0ull && eng_luid != d3d11_pres.adapter_luid) {
-                    app.video_texture().destroy();
+                    app.set_d3d11_context(nullptr, nullptr, 0ull);
                     ImGui_ImplDX11_Shutdown();
                     d3d11_pres.shutdown();
                     if (d3d11_pres.init(window, eng_luid)) {
