@@ -458,6 +458,7 @@ int main(int argc, char** argv) {
 
     bool running = true;
     int frame_count = 0;
+    [[maybe_unused]] uint64_t last_waited_ullc_seq = 0;
     const uint64_t start_ticks_ms = SDL_GetTicks();
     if (!capture_dir.empty()) {
         std::error_code ec;
@@ -511,6 +512,20 @@ int main(int argc, char** argv) {
 
 #if defined(_WIN32)
         if (using_native_d3d11) {
+#if defined(LVM_HAS_ULLC_D3D11)
+            if (auto* ue_chk = app.ullc_engine()) {
+                const uint64_t eng_luid = ue_chk->stats().adapter_luid;
+                if (eng_luid != 0ull && eng_luid != d3d11_pres.adapter_luid) {
+                    app.video_texture().destroy();
+                    ImGui_ImplDX11_Shutdown();
+                    d3d11_pres.shutdown();
+                    if (d3d11_pres.init(window, eng_luid)) {
+                        ImGui_ImplDX11_Init(d3d11_pres.device, d3d11_pres.ctx);
+                        app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid);
+                    }
+                }
+            }
+#endif
             ImGui_ImplDX11_NewFrame();
         } else
 #endif
@@ -538,8 +553,10 @@ int main(int argc, char** argv) {
 #if defined(LVM_HAS_ULLC_D3D11)
             if (auto* ue = app.ullc_engine()) {
                 if (!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)) {
-                    if (ue->wait_for_shared_frame(app.video_texture().last_seq(), 16u)) {
+                    const uint64_t cur_seq = std::max(app.video_texture().last_seq(), last_waited_ullc_seq);
+                    if (ue->wait_for_shared_frame(cur_seq, 16u)) {
                         ++d3d11_pres.event_wake_presents;
+                        last_waited_ullc_seq = std::max(cur_seq + 1u, ue->stats().frames_reconstructed);
                     }
                 }
             } else
