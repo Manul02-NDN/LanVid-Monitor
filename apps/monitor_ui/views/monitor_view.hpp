@@ -11,6 +11,8 @@ namespace lvm::ui {
 
 struct MonitorViewCallbacks {
     std::function<void(const std::string&)> on_select_source;
+    std::function<void(const std::string&)> on_select_ullc_camera;
+    std::function<void()> on_refresh_ullc_cameras;
     std::function<void()> on_request_idr;
     std::function<void()> on_save_snapshot;
     std::function<void()> on_toggle_fullscreen;

@@ -81,6 +81,7 @@ private:
     ID3D11Texture2D* shared_tex_[3] = {nullptr, nullptr, nullptr};
     ID3D11ShaderResourceView* shared_srv_[3] = {nullptr, nullptr, nullptr};
     uint32_t opened_kmt_handle_[3] = {0, 0, 0};
+    uint16_t opened_ring_gen_ = 0;
     uint32_t replace_cursor_ = 0;
     ID3D11ShaderResourceView* active_srv_ = nullptr;
 #endif

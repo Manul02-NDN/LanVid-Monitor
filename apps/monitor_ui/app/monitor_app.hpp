@@ -3,9 +3,13 @@
 // shared texture ring on Windows) to SDL3 + Dear ImGui views.
 
 #include <SDL3/SDL.h>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "app/app_state.hpp"
 #include "app/video_texture.hpp"
@@ -33,8 +37,8 @@ struct AppLaunchOptions {
     uint16_t override_video_port = 0;
     bool disable_audio = false;
     bool initial_fullscreen = false;
-    uint16_t ullc_stream_id = 0;  // >0 enables ULLC v12.2 zero-copy D3D11 receiver
-    uint16_t ullc_port = 5100;
+    uint16_t ullc_stream_id = 0;  // >0 pins CLI stream_id; 0 = Gate M5.2 auto mDNS/LVSP discovery
+    uint16_t ullc_port = 0;       // 0 = auto 51220..51235 firewall pool
     bool ullc_audit_hash = false;
 };
 
@@ -45,13 +49,16 @@ public:
 
     bool init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunchOptions& opts);
 #if defined(_WIN32)
-    void set_d3d11_context(ID3D11Device* dev, ID3D11DeviceContext* ctx, uint64_t adapter_luid) {
+    void set_d3d11_context(ID3D11Device* dev, ID3D11DeviceContext* ctx, uint64_t adapter_luid,
+                           bool allow_tearing = false) {
         if (d3d_dev_ != dev) {
             video_tex_.destroy();
         }
         d3d_dev_ = dev;
         d3d_ctx_ = ctx;
         d3d_adapter_luid_ = adapter_luid;
+        d3d_allow_tearing_ = allow_tearing;
+        state_.ullc_allow_tearing = allow_tearing;
     }
 #endif
     void shutdown();
@@ -63,6 +70,7 @@ public:
     void set_theme(UiThemeMode mode);
     void set_lang(UiLang lang);
     void set_fullscreen(bool fs);
+    void select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms);
 
     uint16_t bound_video_port() const noexcept { return state_.telemetry.bound_video_port; }
     lvm::Monitor& monitor() noexcept { return monitor_; }
@@ -80,6 +88,11 @@ private:
     void load_ui_prefs();
     std::string ui_prefs_path() const;
     void render_toast(uint64_t now_ms, const StudioPalette& pal);
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    void start_ullc_for_camera(const DiscoveredUllcCamera& cam);
+    void stop_current_ullc(bool allow_lvsp_stop);
+    void run_lvsp_discovery_worker();
+#endif
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
@@ -87,13 +100,43 @@ private:
     ID3D11Device* d3d_dev_ = nullptr;
     ID3D11DeviceContext* d3d_ctx_ = nullptr;
     uint64_t d3d_adapter_luid_ = 0;
+    bool d3d_allow_tearing_ = false;
 #if defined(LVM_HAS_ULLC_D3D11)
+    struct PendingStopReq {
+        std::string ip;
+        uint16_t lvsp_port = 5029;
+        uint16_t stream_id = 0;
+    };
     std::unique_ptr<ullc::UllcD3d11ReceiverEngine> ullc_engine_;
+    bool cli_pinned_ullc_ = false;
+    bool ullc_audit_hash_ = false;
     uint16_t ullc_stream_id_ = 0;
-    uint16_t ullc_port_ = 5100;
+    uint16_t ullc_port_ = 0;
+    std::string active_cam_ip_;
+    uint16_t active_cam_lvsp_port_ = 5029;
+    std::string active_cam_name_;
     uint64_t ullc_fps_prev_seq_ = 0;
+    uint64_t ullc_fps_prev_bytes_ = 0;
     uint64_t ullc_fps_prev_ms_ = 0;
     double ullc_measured_fps_ = 0.0;
+    double ullc_measured_mbps_ = 0.0;
+
+    std::mutex ullc_coord_mu_;
+    std::atomic<bool> stop_lvsp_worker_{false};
+    std::atomic<bool> force_discover_{true};
+    std::thread lvsp_worker_thread_;
+    std::vector<DiscoveredUllcCamera> worker_discovered_;
+    std::vector<PendingStopReq> pending_stops_;
+    uint16_t coord_stream_id_ = 0;
+    uint16_t coord_bound_port_ = 0;
+    bool coord_is_primary_ = false;
+    uint64_t coord_rx_packets_ = 0;
+    std::string coord_cam_ip_;
+    uint16_t coord_cam_lvsp_port_ = 5029;
+    uint8_t worker_epoch_id_ = 0;
+    uint64_t worker_tx_frames_ = 0;
+    uint32_t worker_hal_p50_us_ = 0;
+    bool worker_has_epoch_update_ = false;
 #endif
 #endif
     lvm::Monitor monitor_;

@@ -137,6 +137,17 @@ bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverE
     }
     if (out_slot) *out_slot = desc;
 
+    const uint16_t slot_ring_gen = static_cast<uint16_t>((desc.flags >> 16u) & 0xFFFFu);
+    if (slot_ring_gen != 0u && slot_ring_gen != opened_ring_gen_) {
+        active_srv_ = nullptr;
+        for (int i = 0; i < 3; ++i) {
+            if (shared_srv_[i]) { shared_srv_[i]->Release(); shared_srv_[i] = nullptr; }
+            if (shared_tex_[i]) { shared_tex_[i]->Release(); shared_tex_[i] = nullptr; }
+            opened_kmt_handle_[i] = 0;
+        }
+        opened_ring_gen_ = slot_ring_gen;
+    }
+
     const uint32_t kmt_h = static_cast<uint32_t>(desc.dxgi_shared_handle);
     int slot = -1;
     for (int i = 0; i < 3; ++i) {
@@ -213,6 +224,7 @@ void VideoTexture::destroy() {
         if (shared_tex_[i]) { shared_tex_[i]->Release(); shared_tex_[i] = nullptr; }
         opened_kmt_handle_[i] = 0;
     }
+    opened_ring_gen_ = 0;
 #endif
     active_kmt_handle_ = 0;
     width_ = 0;

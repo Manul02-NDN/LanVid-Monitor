@@ -420,7 +420,8 @@ int main(int argc, char** argv) {
     lvm::ui::MonitorApp app;
 #if defined(_WIN32)
     if (using_native_d3d11) {
-        app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid);
+        app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid,
+                              d3d11_pres.allow_tearing);
     }
 #endif
     app.init(window, renderer, opts);
@@ -521,7 +522,8 @@ int main(int argc, char** argv) {
                     d3d11_pres.shutdown();
                     if (d3d11_pres.init(window, eng_luid)) {
                         ImGui_ImplDX11_Init(d3d11_pres.device, d3d11_pres.ctx);
-                        app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid);
+                        app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid,
+                                              d3d11_pres.allow_tearing);
                     }
                 }
             }

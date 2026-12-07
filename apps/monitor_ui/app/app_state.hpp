@@ -66,6 +66,16 @@ private:
     bool had_glitch_ = false;
 };
 
+struct DiscoveredUllcCamera {
+    std::string uuid;
+    std::string name;
+    std::string ip;
+    uint16_t lvsp_port = 5029;
+    uint16_t stream_id = 0;
+    bool supports_ullc = true;
+    uint8_t tally_state = 0;  // 0=READY, 1=PVW, 2=ON AIR
+};
+
 struct AppState {
     ActiveTab tab = ActiveTab::Monitor;
     UiLang lang = UiLang::Uk;
@@ -75,6 +85,20 @@ struct AppState {
     bool fullscreen = false;
     bool hud_pinned = false;
     bool auto_save_config = true;
+
+    // Gate M5.2 ULLC auto-discovery, Shared Zero-Copy / Primary status, Tally & Firewall diagnostics
+    std::vector<DiscoveredUllcCamera> ullc_cameras;
+    std::string selected_ullc_uuid;
+    uint16_t active_ullc_stream_id = 0;
+    uint16_t ullc_bound_port = 0;
+    bool ullc_active = false;
+    bool ullc_is_primary = false;
+    bool ullc_allow_tearing = false;
+    uint8_t ullc_tally_state = 0;  // 0=READY, 1=PVW, 2=ON AIR
+    float ullc_qdel_p99_ms = 0.0f;
+    float ullc_bitrate_mbps = 0.0f;
+    bool ullc_firewall_blocked = false;
+    uint64_t ullc_cam_tx_frames = 0;
 
     // Live cached snapshots refreshed at 4..10 Hz
     LvmRuntimeInfo runtime_info{};

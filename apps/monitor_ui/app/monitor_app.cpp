@@ -1,6 +1,7 @@
 #include "app/monitor_app.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,6 +10,8 @@
 #include <fstream>
 #include <imgui.h>
 
+#include <lanvid/lanvid_sdk.h>
+
 #include "theme/i18n.hpp"
 #include "views/monitor_view.hpp"
 #include "views/sources_view.hpp"
@@ -16,7 +19,9 @@
 #include "views/top_bar_view.hpp"
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+#include <windows.h>
 #include <ullc/d3d11_receiver.hpp>
+#include <ullc/shm_coordinator.hpp>
 #endif
 
 namespace lvm::ui {
@@ -51,6 +56,17 @@ std::string default_snapshot_path() {
                   tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
     return (dir / fname).string();
 }
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+uint64_t qpc_now_ns() noexcept {
+    LARGE_INTEGER qpc{}, freq{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&qpc);
+    return (freq.QuadPart > 0)
+               ? uint64_t((double(qpc.QuadPart) * 1e9) / double(freq.QuadPart))
+               : 0ull;
+}
+#endif
 
 }  // namespace
 
@@ -87,6 +103,9 @@ void MonitorApp::save_ui_prefs() const {
     out << "theme=" << (state_.theme == UiThemeMode::Light ? "light" : "dark") << "\n";
     out << "scale=" << state_.ui_scale << "\n";
     out << "hud_pinned=" << (state_.hud_pinned ? 1 : 0) << "\n";
+    if (!state_.selected_ullc_uuid.empty()) {
+        out << "selected_ullc_uuid=" << state_.selected_ullc_uuid << "\n";
+    }
 }
 
 void MonitorApp::load_ui_prefs() {
@@ -103,7 +122,261 @@ void MonitorApp::load_ui_prefs() {
         else if (k == "theme") state_.theme = (v == "light") ? UiThemeMode::Light : UiThemeMode::Dark;
         else if (k == "scale") state_.ui_scale = std::clamp(std::strtof(v.c_str(), nullptr), 0.75f, 1.50f);
         else if (k == "hud_pinned") state_.hud_pinned = (v == "1");
+        else if (k == "selected_ullc_uuid") state_.selected_ullc_uuid = v;
     }
+}
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+void MonitorApp::stop_current_ullc(bool allow_lvsp_stop) {
+    if (!ullc_engine_) return;
+    const bool was_last = ullc_engine_->stop_and_check_last_consumer();
+    ullc_engine_.reset();
+    if (allow_lvsp_stop && was_last && ullc_stream_id_ != 0 && !active_cam_ip_.empty()) {
+        std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+        pending_stops_.push_back(PendingStopReq{active_cam_ip_, active_cam_lvsp_port_, ullc_stream_id_});
+        coord_stream_id_ = 0;
+        coord_bound_port_ = 0;
+        coord_is_primary_ = false;
+        coord_rx_packets_ = 0;
+        coord_cam_ip_.clear();
+    }
+    ullc_stream_id_ = 0;
+    ullc_port_ = 0;
+    state_.active_ullc_stream_id = 0;
+    state_.ullc_bound_port = 0;
+    state_.ullc_active = false;
+    state_.ullc_firewall_blocked = false;
+    ullc_fps_prev_seq_ = 0;
+    ullc_fps_prev_bytes_ = 0;
+    ullc_fps_prev_ms_ = 0;
+    ullc_measured_fps_ = 0.0;
+    ullc_measured_mbps_ = 0.0;
+}
+
+void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
+    if (cam.stream_id == 0) return;
+    if (ullc_engine_ && ullc_stream_id_ == cam.stream_id) {
+        active_cam_ip_ = cam.ip;
+        active_cam_lvsp_port_ = cam.lvsp_port ? cam.lvsp_port : 5029;
+        active_cam_name_ = cam.name;
+        return;
+    }
+    stop_current_ullc(true);
+    video_tex_.clear();
+
+    ullc_engine_ = std::make_unique<ullc::UllcD3d11ReceiverEngine>();
+    ullc::UllcD3d11ReceiverConfig ucfg{};
+    ucfg.stream_id = cam.stream_id;
+    ucfg.listen_port = 0;  // 51220..51235 pool if Primary, or attach to OBS's Local\LanVidUllcRing_<sid>
+    ucfg.width = 1920;
+    ucfg.visible_height = 1080;
+    ucfg.obs_required_luid = d3d_adapter_luid_;
+    ucfg.is_obs_host = false;
+    ucfg.compute_slot_hash = ullc_audit_hash_;
+
+    if (ullc_engine_->start(ucfg)) {
+        const auto ust = ullc_engine_->stats();
+        ullc_stream_id_ = cam.stream_id;
+        ullc_port_ = ust.bound_udp_port;
+        active_cam_ip_ = cam.ip;
+        active_cam_lvsp_port_ = cam.lvsp_port ? cam.lvsp_port : 5029;
+        active_cam_name_ = cam.name;
+
+        state_.selected_ullc_uuid = cam.uuid;
+        state_.active_ullc_stream_id = cam.stream_id;
+        state_.ullc_bound_port = ust.bound_udp_port;
+        state_.ullc_active = true;
+        state_.ullc_is_primary = ust.is_primary;
+
+        std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+        coord_stream_id_ = cam.stream_id;
+        coord_bound_port_ = ust.bound_udp_port;
+        coord_is_primary_ = ust.is_primary;
+        coord_rx_packets_ = ust.rx_packets;
+        coord_cam_ip_ = active_cam_ip_;
+        coord_cam_lvsp_port_ = active_cam_lvsp_port_;
+    } else {
+        ullc_engine_.reset();
+    }
+}
+
+void MonitorApp::run_lvsp_discovery_worker() {
+    LvUllcPcClientHandle* lvsp_client = nullptr;
+    uint16_t client_sid = 0;
+    std::string client_ip;
+    bool prev_primary = false;
+    auto last_disc = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+    auto last_conn = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+
+    ullc::UllcSharedTdmaRegistry tdma_reg;
+    const bool has_tdma = tdma_reg.open();
+
+    while (!stop_lvsp_worker_.load(std::memory_order_acquire)) {
+        const auto now = std::chrono::steady_clock::now();
+
+        // 1. Flush any pending LVSP_ULLC_STOP requests (strictly when Monitor was the LAST local consumer!)
+        std::vector<PendingStopReq> stops;
+        uint16_t cur_sid = 0;
+        uint16_t cur_port = 0;
+        bool cur_primary = false;
+        uint64_t cur_rx_pkts = 0;
+        std::string cur_ip;
+        uint16_t cur_lvsp_port = 5029;
+        {
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            stops.swap(pending_stops_);
+            cur_sid = coord_stream_id_;
+            cur_port = coord_bound_port_;
+            cur_primary = coord_is_primary_;
+            cur_rx_pkts = coord_rx_packets_;
+            cur_ip = coord_cam_ip_;
+            cur_lvsp_port = coord_cam_lvsp_port_ ? coord_cam_lvsp_port_ : 5029;
+        }
+
+        for (const auto& s : stops) {
+            if (!s.ip.empty() && s.stream_id != 0) {
+                LV_UllcStopCmd cmd{};
+                cmd.stream_id = s.stream_id;
+                cmd.reason = 0;
+                lv_ullc_pc_client_send_stop_direct(s.ip.c_str(), s.lvsp_port ? s.lvsp_port : 5029, &cmd, 350);
+            }
+        }
+
+        // 2. Periodic mDNS (`_lanvid._tcp`) + UDP camera discovery
+        if (force_discover_.exchange(false, std::memory_order_acq_rel) ||
+            (now - last_disc) >= std::chrono::milliseconds(1600)) {
+            last_disc = now;
+            LV_DiscoveredCamera raw[16]{};
+            const int n = lv_camera_discover(200, raw, 16);
+            std::vector<DiscoveredUllcCamera> cams;
+            const uint64_t t_ns = qpc_now_ns();
+            for (int i = 0; i < n; ++i) {
+                if (!raw[i].ip[0]) continue;
+                DiscoveredUllcCamera c;
+                c.uuid = raw[i].uuid[0] ? raw[i].uuid : raw[i].ip;
+                c.name = raw[i].name[0] ? raw[i].name : "LanVid Camera";
+                c.ip = raw[i].ip;
+                c.lvsp_port = raw[i].lvsp_port ? raw[i].lvsp_port : 5029;
+                c.stream_id = raw[i].stream_id ? raw[i].stream_id : lv_ullc_stream_id_from_uuid(c.uuid.c_str());
+                c.supports_ullc = (raw[i].supports_ullc != 0);
+                c.tally_state = raw[i].tally_state;
+                if (has_tdma && c.stream_id != 0) {
+                    const auto asg = tdma_reg.compute_assignment(c.stream_id, t_ns);
+                    if (asg.effective_tally == ullc::TallyState::ProgramOnAir) {
+                        c.tally_state = 2;
+                    } else if (asg.active_count > 0 && c.tally_state == 0) {
+                        c.tally_state = 1;
+                    }
+                }
+                cams.push_back(std::move(c));
+            }
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            worker_discovered_ = std::move(cams);
+        }
+
+        // 3. Primary vs Secondary LVSP Control Coordination
+        if (cur_sid == 0 || !cur_primary || cur_ip.empty() || cur_port == 0) {
+            if (lvsp_client) {
+                lv_ullc_pc_client_destroy(lvsp_client);
+                lvsp_client = nullptr;
+            }
+            client_sid = 0;
+            client_ip.clear();
+            prev_primary = cur_primary;
+        } else {
+            if (lvsp_client && (client_sid != cur_sid || client_ip != cur_ip)) {
+                lv_ullc_pc_client_destroy(lvsp_client);
+                lvsp_client = nullptr;
+            }
+            const bool failover_no_start = (!prev_primary && cur_rx_pkts > 0);
+            prev_primary = true;
+
+            if (!lvsp_client && (now - last_conn) >= std::chrono::milliseconds(800)) {
+                last_conn = now;
+                lvsp_client = lv_ullc_pc_client_create();
+                char routed_ip[48]{};
+                if (lv_ullc_pc_client_connect_and_get_routed_ip(
+                        lvsp_client, cur_ip.c_str(), cur_lvsp_port,
+                        routed_ip, sizeof(routed_ip), 600) == 0) {
+                    client_sid = cur_sid;
+                    client_ip = cur_ip;
+                    if (!failover_no_start) {
+                        LV_UllcStartCmd scmd{};
+                        scmd.stream_id = cur_sid;
+                        std::snprintf(scmd.rx_ipv4, sizeof(scmd.rx_ipv4), "%s", routed_ip);
+                        scmd.rx_udp_port = cur_port;
+                        scmd.rx_audio_port = 5006;
+                        scmd.rx_intercom_port = 5022;
+                        scmd.width = 1920;
+                        scmd.height = 1080;
+                        scmd.fps = 60;
+                        scmd.on_air_kbps = 35000;
+                        scmd.preview_kbps = 12000;
+                        scmd.auto_tally_bitrate = 1;
+                        scmd.initial_tally = 2;  // Standalone Monitor Primary defaults to crisp On-Air 35 Mbps
+
+                        LV_UllcStartAck ack{};
+                        if (lv_ullc_pc_client_send_start(lvsp_client, &scmd, &ack, 800) == 0 && ack.status == 0) {
+                            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+                            worker_epoch_id_ = ack.epoch_id ? ack.epoch_id : 1u;
+                            worker_hal_p50_us_ = ack.t_hal_p50_us;
+                            worker_has_epoch_update_ = true;
+                        } else {
+                            lv_ullc_pc_client_destroy(lvsp_client);
+                            lvsp_client = nullptr;
+                        }
+                    }
+                } else {
+                    lv_ullc_pc_client_destroy(lvsp_client);
+                    lvsp_client = nullptr;
+                }
+            }
+
+            if (lvsp_client) {
+                for (int k = 0; k < 4; ++k) {
+                    LV_UllcEpochInfo ep{};
+                    const int pr = lv_ullc_pc_client_poll_epoch_info(lvsp_client, &ep);
+                    if (pr == 1) {
+                        std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+                        worker_epoch_id_ = ep.epoch_id;
+                        worker_tx_frames_ = ep.tx_frames_sent;
+                        worker_hal_p50_us_ = ep.t_hal_p50_us;
+                        worker_has_epoch_update_ = true;
+                    } else if (pr < 0) {
+                        lv_ullc_pc_client_destroy(lvsp_client);
+                        lvsp_client = nullptr;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }
+
+    if (lvsp_client) {
+        lv_ullc_pc_client_destroy(lvsp_client);
+        lvsp_client = nullptr;
+    }
+}
+#endif
+
+void MonitorApp::select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms) {
+    state_.selected_ullc_uuid = cam_uuid;
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    for (const auto& c : state_.ullc_cameras) {
+        if (c.uuid == cam_uuid && c.supports_ullc) {
+            start_ullc_for_camera(c);
+            save_ui_prefs();
+            state_.show_toast(c.name + " (" + c.ip + ")", now_ms);
+            return;
+        }
+    }
+#else
+    (void)now_ms;
+#endif
 }
 
 bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunchOptions& opts) {
@@ -149,7 +422,6 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
 
     const int rc = monitor_.start(cfg);
     if (rc != LVM_OK) {
-        // Retry on OS ephemeral port if default port was occupied by another instance.
         cfg.allow_ephemeral_port = 1;
         cfg.video_port = 0;
         monitor_.start(cfg);
@@ -165,9 +437,11 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
     std::snprintf(state_.pin_ip_buf, sizeof(state_.pin_ip_buf), "%s", cfg.pinned_sender_ip);
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    ullc_audit_hash_ = opts.ullc_audit_hash;
     if (opts.ullc_stream_id > 0) {
+        cli_pinned_ullc_ = true;
         ullc_stream_id_ = opts.ullc_stream_id;
-        ullc_port_ = opts.ullc_port ? opts.ullc_port : 5100;
+        ullc_port_ = opts.ullc_port;  // 0 = 51220..51235 pool, >0 = explicit CLI port
         ullc_engine_ = std::make_unique<ullc::UllcD3d11ReceiverEngine>();
         ullc::UllcD3d11ReceiverConfig ucfg{};
         ucfg.stream_id = ullc_stream_id_;
@@ -177,9 +451,21 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         ucfg.obs_required_luid = d3d_adapter_luid_;
         ucfg.is_obs_host = false;
         ucfg.compute_slot_hash = opts.ullc_audit_hash;
-        ullc_engine_->start(ucfg);
-        state_.telemetry.bound_video_port = ullc_port_;
-        state_.edit_video_port = int(ullc_port_);
+        if (ullc_engine_->start(ucfg)) {
+            const auto ust = ullc_engine_->stats();
+            ullc_port_ = ust.bound_udp_port;
+            state_.active_ullc_stream_id = ullc_stream_id_;
+            state_.ullc_bound_port = ullc_port_;
+            state_.ullc_active = true;
+            state_.ullc_is_primary = ust.is_primary;
+            state_.telemetry.bound_video_port = ullc_port_;
+            state_.edit_video_port = int(ullc_port_);
+        }
+    } else if (!opts.allow_ephemeral_port) {
+        // Gate M5.2 Zero-Arg Production Launch: start automatic mDNS/LVSP camera discovery & coordination!
+        stop_lvsp_worker_.store(false, std::memory_order_release);
+        force_discover_.store(true, std::memory_order_release);
+        lvsp_worker_thread_ = std::thread([this]() { run_lvsp_discovery_worker(); });
     }
 #endif
 
@@ -195,9 +481,27 @@ void MonitorApp::shutdown() {
         save_ui_prefs();
     }
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    std::string stop_ip;
+    uint16_t stop_lvsp_port = 5029;
+    uint16_t stop_sid = 0;
     if (ullc_engine_) {
-        ullc_engine_->stop();
+        const bool was_last = ullc_engine_->stop_and_check_last_consumer();
         ullc_engine_.reset();
+        if (!cli_pinned_ullc_ && was_last && ullc_stream_id_ != 0 && !active_cam_ip_.empty()) {
+            stop_ip = active_cam_ip_;
+            stop_lvsp_port = active_cam_lvsp_port_ ? active_cam_lvsp_port_ : 5029;
+            stop_sid = ullc_stream_id_;
+        }
+    }
+    stop_lvsp_worker_.store(true, std::memory_order_release);
+    if (lvsp_worker_thread_.joinable()) {
+        lvsp_worker_thread_.join();
+    }
+    if (!stop_ip.empty() && stop_sid != 0) {
+        LV_UllcStopCmd cmd{};
+        cmd.stream_id = stop_sid;
+        cmd.reason = 0;
+        lv_ullc_pc_client_send_stop_direct(stop_ip.c_str(), stop_lvsp_port, &cmd, 350);
     }
 #endif
     video_tex_.destroy();
@@ -229,7 +533,7 @@ void MonitorApp::set_fullscreen(bool fs) {
 }
 
 void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
-    if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+    if (ev.type == SDL_EVENT_MOUSE_MOTION || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
         state_.last_mouse_move_ms = now_ms;
     }
     if (ev.type == SDL_EVENT_KEY_DOWN && !ImGui::GetIO().WantTextInput) {
@@ -262,7 +566,9 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
             save_ui_prefs();
         } else if (key >= SDLK_1 && key <= SDLK_9) {
             const size_t idx = size_t(key - SDLK_1);
-            if (idx < state_.sources.size()) {
+            if (idx < state_.ullc_cameras.size()) {
+                select_ullc_camera(state_.ullc_cameras[idx].uuid, now_ms);
+            } else if (idx < state_.sources.size()) {
                 monitor_.select_source(state_.sources[idx].source_id);
                 video_tex_.clear();
                 state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
@@ -272,12 +578,80 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
 }
 
 void MonitorApp::refresh_backend_state(uint64_t now_ms) {
-    // Poll events quickly
     while (auto ev = monitor_.poll_event()) {
         if (ev->type == LVM_EVENT_SIGNAL_LOST) {
             state_.last_signal_lost_ms = now_ms;
         }
     }
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    if (!cli_pinned_ullc_) {
+        bool has_ep = false;
+        uint8_t ep_id = 0;
+        uint64_t tx_frames = 0;
+        uint32_t hal_us = 0;
+        {
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            state_.ullc_cameras = worker_discovered_;
+            if (worker_has_epoch_update_) {
+                has_ep = true;
+                ep_id = worker_epoch_id_;
+                tx_frames = worker_tx_frames_;
+                hal_us = worker_hal_p50_us_;
+                worker_has_epoch_update_ = false;
+            }
+        }
+        if (ullc_engine_ && has_ep) {
+            const uint32_t w = video_tex_.width() > 0 ? uint32_t(video_tex_.width()) : 1920u;
+            const uint32_t h = video_tex_.height() > 0 ? uint32_t(video_tex_.height()) : 1080u;
+            ullc_engine_->notify_epoch_info(ep_id, w, h, 0u, hal_us);
+            ullc_engine_->notify_lvsp_camera_tx_frames(tx_frames);
+            state_.ullc_cam_tx_frames = tx_frames;
+        }
+
+        // Auto-bind to user's saved camera UUID, or ON AIR camera, or first discovered ULLC camera!
+        if (!ullc_engine_ && !state_.ullc_cameras.empty()) {
+            const DiscoveredUllcCamera* pick = nullptr;
+            if (!state_.selected_ullc_uuid.empty()) {
+                for (const auto& c : state_.ullc_cameras) {
+                    if (c.uuid == state_.selected_ullc_uuid && c.supports_ullc) {
+                        pick = &c;
+                        break;
+                    }
+                }
+            }
+            if (!pick) {
+                for (const auto& c : state_.ullc_cameras) {
+                    if (c.supports_ullc && c.tally_state == 2) {
+                        pick = &c;
+                        break;
+                    }
+                }
+            }
+            if (!pick) {
+                for (const auto& c : state_.ullc_cameras) {
+                    if (c.supports_ullc) {
+                        pick = &c;
+                        break;
+                    }
+                }
+            }
+            if (pick) {
+                start_ullc_for_camera(*pick);
+            }
+        } else if (ullc_engine_) {
+            // Keep active camera's IP fresh if DHCP updated it
+            for (const auto& c : state_.ullc_cameras) {
+                if (c.stream_id == ullc_stream_id_) {
+                    active_cam_ip_ = c.ip;
+                    active_cam_lvsp_port_ = c.lvsp_port ? c.lvsp_port : 5029;
+                    active_cam_name_ = c.name;
+                    break;
+                }
+            }
+        }
+    }
+#endif
 
     // Refresh sources & telemetry at 4 Hz (250 ms)
     if (now_ms >= state_.last_sample_ms + 250ull || state_.last_sample_ms == 0) {
@@ -287,37 +661,67 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
         if (state_.qr_uri.empty()) state_.qr_uri = monitor_.connection_qr_uri();
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
-        if (ullc_engine_ && video_tex_.has_frame()) {
+        if (ullc_engine_) {
             const auto ust = ullc_engine_->stats();
-            const uint64_t cur_seq = video_tex_.last_seq();
-            if (ullc_fps_prev_ms_ > 0 && now_ms > ullc_fps_prev_ms_ && cur_seq >= ullc_fps_prev_seq_) {
-                const double dt_s = double(now_ms - ullc_fps_prev_ms_) / 1000.0;
-                const double inst_fps = double(cur_seq - ullc_fps_prev_seq_) / dt_s;
-                ullc_measured_fps_ = (ullc_measured_fps_ < 1.0)
-                                         ? inst_fps
-                                         : (0.7 * ullc_measured_fps_ + 0.3 * inst_fps);
+            ullc_port_ = ust.bound_udp_port;
+            state_.ullc_active = true;
+            state_.ullc_is_primary = ust.is_primary;
+            state_.ullc_bound_port = ust.bound_udp_port;
+            state_.ullc_allow_tearing = d3d_allow_tearing_;
+            state_.ullc_firewall_blocked = ust.firewall_or_isolation_blocked;
+            state_.ullc_qdel_p99_ms = float(ust.qdel_p99_ms);
+            state_.ullc_bitrate_mbps = float(ust.wire_mbps);
+            state_.ullc_tally_state = ust.effective_tally ? 2u : 1u;
+            for (const auto& c : state_.ullc_cameras) {
+                if (c.stream_id == ullc_stream_id_) {
+                    state_.ullc_tally_state = ust.effective_tally ? 2u : std::max<uint8_t>(1u, c.tally_state);
+                    break;
+                }
             }
-            ullc_fps_prev_seq_ = cur_seq;
-            ullc_fps_prev_ms_ = now_ms;
 
-            state_.telemetry.state = LVM_STATE_STREAMING;
-            state_.telemetry.bound_video_port = ullc_port_;
-            state_.telemetry.width = video_tex_.width();
-            state_.telemetry.height = video_tex_.height();
-            state_.telemetry.fps = ullc_measured_fps_;
-            state_.telemetry.frames_total = cur_seq;
-            state_.telemetry.frames_delivered = cur_seq;
-            state_.telemetry.packets_total = ust.rx_packets;
-            state_.telemetry.fec_recovered = ust.fec_recovered_pkts;
-            state_.telemetry.latency_p50_ms = ust.last_gpu_recon_us / 1000.0;
-            state_.telemetry.effective_playout_ms = 0.0;
-            state_.telemetry.playout_delay_ms = 0;
-            state_.telemetry.codec_is_hardware = 1;
-            std::snprintf(state_.telemetry.codec_name, sizeof(state_.telemetry.codec_name),
-                          "%s", ust.is_primary ? "ULLC D3D11 PRI" : "ULLC D3D11 SHM");
-            std::snprintf(state_.telemetry.active_source_name, sizeof(state_.telemetry.active_source_name),
-                          "ULLC #%u (%s)", unsigned(ullc_stream_id_),
-                          ust.effective_tally ? "ON AIR" : "PVW");
+            {
+                std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+                coord_stream_id_ = ullc_stream_id_;
+                coord_bound_port_ = ust.bound_udp_port;
+                coord_is_primary_ = ust.is_primary;
+                coord_rx_packets_ = ust.rx_packets;
+                coord_cam_ip_ = active_cam_ip_;
+                coord_cam_lvsp_port_ = active_cam_lvsp_port_;
+            }
+
+            if (video_tex_.has_frame()) {
+                const uint64_t cur_seq = video_tex_.last_seq();
+                if (ullc_fps_prev_ms_ > 0 && now_ms > ullc_fps_prev_ms_ && cur_seq >= ullc_fps_prev_seq_) {
+                    const double dt_s = double(now_ms - ullc_fps_prev_ms_) / 1000.0;
+                    const double inst_fps = double(cur_seq - ullc_fps_prev_seq_) / dt_s;
+                    ullc_measured_fps_ = (ullc_measured_fps_ < 1.0)
+                                             ? inst_fps
+                                             : (0.7 * ullc_measured_fps_ + 0.3 * inst_fps);
+                }
+                ullc_fps_prev_seq_ = cur_seq;
+                ullc_fps_prev_ms_ = now_ms;
+                if (ust.measured_fps > 1.0) ullc_measured_fps_ = ust.measured_fps;
+
+                state_.telemetry.state = LVM_STATE_STREAMING;
+                state_.telemetry.bound_video_port = ullc_port_;
+                state_.telemetry.width = video_tex_.width();
+                state_.telemetry.height = video_tex_.height();
+                state_.telemetry.fps = ullc_measured_fps_;
+                state_.telemetry.bitrate_mbps = ust.wire_mbps;
+                state_.telemetry.frames_total = cur_seq;
+                state_.telemetry.frames_delivered = cur_seq;
+                state_.telemetry.packets_total = ust.rx_packets;
+                state_.telemetry.fec_recovered = ust.fec_recovered_pkts;
+                state_.telemetry.latency_p50_ms = ust.last_gpu_recon_us / 1000.0;
+                state_.telemetry.effective_playout_ms = 0.0;
+                state_.telemetry.playout_delay_ms = 0;
+                state_.telemetry.codec_is_hardware = 1;
+                std::snprintf(state_.telemetry.codec_name, sizeof(state_.telemetry.codec_name),
+                              "%s", ust.is_primary ? "ULLC v12.2 PRI" : "ULLC v12.2 SHM");
+                const char* cname = active_cam_name_.empty() ? "ULLC Camera" : active_cam_name_.c_str();
+                std::snprintf(state_.telemetry.active_source_name, sizeof(state_.telemetry.active_source_name),
+                              "%s (%s)", cname, ust.effective_tally ? "ON AIR" : "PVW");
+            }
         }
 #endif
 
@@ -384,7 +788,6 @@ void MonitorApp::render_toast(uint64_t now_ms, const StudioPalette& pal) {
 }
 
 void MonitorApp::tick_and_render(uint64_t now_ms) {
-    // Upload / acquire latest GPU video frame immediately on every display refresh
 #if defined(_WIN32)
     if (d3d_dev_ && d3d_ctx_) {
         bool updated_ullc = false;
@@ -430,8 +833,12 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
     ImGui::Begin("##LanVidMonitorRoot", nullptr, root_flags);
     ImGui::PopStyleColor();
 
-    // Top Navigation Bar (hidden in Clean Feed Fullscreen)
-    if (!state_.fullscreen) {
+    // Gate M5.2 Section 4.3: Auto-hide chrome after 2.5 s of mouse idle while live ULLC video is playing!
+    const bool mouse_idle_hide = state_.ullc_active && video_tex_.has_frame() &&
+                                 state_.tab == ActiveTab::Monitor && !state_.hud_pinned &&
+                                 (now_ms > state_.last_mouse_move_ms + 2500ull);
+
+    if (!state_.fullscreen && !mouse_idle_hide) {
         TopBarCallbacks tcbs;
         tcbs.on_tab_changed = [&](ActiveTab t) { state_.tab = t; };
         tcbs.on_scale_changed = [&](float s) {
@@ -452,7 +859,6 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         render_top_bar(state_, pal, fonts_, tcbs);
     }
 
-    // Active View Area
     if (state_.tab == ActiveTab::Monitor || state_.fullscreen) {
         MonitorViewCallbacks mcbs;
         mcbs.on_select_source = [&](const std::string& sid) {
@@ -460,6 +866,14 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
                 video_tex_.clear();
                 state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
             }
+        };
+        mcbs.on_select_ullc_camera = [&](const std::string& cam_uuid) {
+            select_ullc_camera(cam_uuid, now_ms);
+        };
+        mcbs.on_refresh_ullc_cameras = [&]() {
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+            force_discover_.store(true, std::memory_order_release);
+#endif
         };
         mcbs.on_request_idr = [&]() {
             monitor_.request_keyframe();
@@ -513,6 +927,9 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
             state_.nics = lvm::Monitor::list_network_interfaces(false);
             state_.sources = monitor_.list_sources();
             state_.qr_uri = monitor_.connection_qr_uri();
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+            force_discover_.store(true, std::memory_order_release);
+#endif
         };
         scbs.on_copy_address = [&]() {
             SDL_SetClipboardText(state_.qr_uri.c_str());
