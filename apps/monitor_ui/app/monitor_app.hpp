@@ -136,6 +136,7 @@ private:
     uint8_t worker_epoch_id_ = 0;
     uint64_t worker_tx_frames_ = 0;
     uint32_t worker_hal_p50_us_ = 0;
+    uint16_t worker_ctrl_port_ = 0;
     bool worker_has_epoch_update_ = false;
 #endif
 #endif

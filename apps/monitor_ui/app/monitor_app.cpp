@@ -19,6 +19,12 @@
 #include "views/top_bar_view.hpp"
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <ullc/d3d11_receiver.hpp>
 #include <ullc/shm_coordinator.hpp>
@@ -320,6 +326,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
                             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
                             worker_epoch_id_ = ack.epoch_id ? ack.epoch_id : 1u;
                             worker_hal_p50_us_ = ack.t_hal_p50_us;
+                            worker_ctrl_port_ = ack.canonical_ctrl_port;
                             worker_has_epoch_update_ = true;
                         } else {
                             lv_ullc_pc_client_destroy(lvsp_client);
@@ -590,6 +597,7 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
         uint8_t ep_id = 0;
         uint64_t tx_frames = 0;
         uint32_t hal_us = 0;
+        uint16_t cam_ctrl_port = 0;
         {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
             state_.ullc_cameras = worker_discovered_;
@@ -598,10 +606,14 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
                 ep_id = worker_epoch_id_;
                 tx_frames = worker_tx_frames_;
                 hal_us = worker_hal_p50_us_;
+                cam_ctrl_port = worker_ctrl_port_;
                 worker_has_epoch_update_ = false;
             }
         }
         if (ullc_engine_ && has_ep) {
+            if (cam_ctrl_port != 0u) {
+                ullc_engine_->notify_camera_ctrl_port(cam_ctrl_port);
+            }
             const uint32_t w = video_tex_.width() > 0 ? uint32_t(video_tex_.width()) : 1920u;
             const uint32_t h = video_tex_.height() > 0 ? uint32_t(video_tex_.height()) : 1080u;
             ullc_engine_->notify_epoch_info(ep_id, w, h, 0u, hal_us);
