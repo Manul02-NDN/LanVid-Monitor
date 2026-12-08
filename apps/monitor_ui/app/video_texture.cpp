@@ -140,7 +140,7 @@ bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverE
     const uint16_t slot_ring_gen = static_cast<uint16_t>((desc.flags >> 16u) & 0xFFFFu);
     if (slot_ring_gen != 0u && slot_ring_gen != opened_ring_gen_) {
         active_srv_ = nullptr;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < kKmtCacheSlots; ++i) {
             if (shared_srv_[i]) { shared_srv_[i]->Release(); shared_srv_[i] = nullptr; }
             if (shared_tex_[i]) { shared_tex_[i]->Release(); shared_tex_[i] = nullptr; }
             opened_kmt_handle_[i] = 0;
@@ -150,21 +150,21 @@ bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverE
 
     const uint32_t kmt_h = static_cast<uint32_t>(desc.dxgi_shared_handle);
     int slot = -1;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kKmtCacheSlots; ++i) {
         if (opened_kmt_handle_[i] == kmt_h && shared_srv_[i] != nullptr) {
             slot = i;
             break;
         }
     }
     if (slot < 0) {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < kKmtCacheSlots; ++i) {
             if (shared_srv_[i] == nullptr) {
                 slot = i;
                 break;
             }
         }
         if (slot < 0) {
-            slot = int(replace_cursor_ % 3u);
+            slot = int(replace_cursor_ % uint32_t(kKmtCacheSlots));
             ++replace_cursor_;
             if (shared_srv_[slot]) { shared_srv_[slot]->Release(); shared_srv_[slot] = nullptr; }
             if (shared_tex_[slot]) { shared_tex_[slot]->Release(); shared_tex_[slot] = nullptr; }
@@ -219,7 +219,7 @@ void VideoTexture::destroy() {
     active_srv_ = nullptr;
     if (dyn_srv_) { dyn_srv_->Release(); dyn_srv_ = nullptr; }
     if (dyn_tex_) { dyn_tex_->Release(); dyn_tex_ = nullptr; }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kKmtCacheSlots; ++i) {
         if (shared_srv_[i]) { shared_srv_[i]->Release(); shared_srv_[i] = nullptr; }
         if (shared_tex_[i]) { shared_tex_[i]->Release(); shared_tex_[i] = nullptr; }
         opened_kmt_handle_[i] = 0;
