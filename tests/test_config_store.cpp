@@ -27,7 +27,7 @@ int main() {
     LvmConfig orig{};
     lvm_config_default(&orig);
     orig.mode = LVM_MODE_DIRECT_RECEIVER;
-    lvm::detail::copy_cstr(orig.bind_ip, "192.168.50.109");
+    lvm::detail::copy_cstr(orig.bind_ip, "198.51.100.10");
     orig.video_port = 5111;
     orig.tally_port = 5122;
     orig.discovery_port_video = 5123;
@@ -45,7 +45,7 @@ int main() {
     orig.switch_timeout_ms = 3000;
     orig.auto_select_first_source = 0;
     lvm::detail::copy_cstr(orig.preferred_source_id, "slot:2");
-    lvm::detail::copy_cstr(orig.pinned_sender_ip, "192.168.50.60");
+    lvm::detail::copy_cstr(orig.pinned_sender_ip, "198.51.100.60");
     orig.enable_audio_output = 0;
     orig.audio_target_ms = 18.5;
     orig.audio_volume = 0.75f;

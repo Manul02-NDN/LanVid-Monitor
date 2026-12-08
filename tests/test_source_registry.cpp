@@ -38,8 +38,8 @@ int main() {
     const uint64_t t0 = 1'000'000ull;
 
     std::vector<LvmSourceInfo> obs = {
-        make_source("slot:1", "192.168.50.61", 1, true),
-        make_source("slot:0", "192.168.50.60", 0, true),
+        make_source("slot:1", "198.51.100.61", 1, true),
+        make_source("slot:0", "198.51.100.60", 0, true),
     };
     CHECK(reg.sync_observed(obs, t0));
     CHECK(reg.online_count() == 2);
@@ -61,7 +61,7 @@ int main() {
     CHECK(sel.has_value() && std::strcmp(sel->source_id, "slot:0") == 0 && sel->is_selected == 1);
 
     // Expire slot:1 after TTL when no longer observed
-    std::vector<LvmSourceInfo> only_zero = {make_source("slot:0", "192.168.50.60", 0, true)};
+    std::vector<LvmSourceInfo> only_zero = {make_source("slot:0", "198.51.100.60", 0, true)};
     CHECK(!reg.sync_observed(only_zero, t0 + 1'000'000ull, 5'000'000ull));  // still within TTL
     CHECK(reg.online_count() == 2);
     CHECK(reg.sync_observed(only_zero, t0 + 6'000'000ull, 5'000'000ull));   // expired
@@ -72,12 +72,12 @@ int main() {
 
     // Pin by IP selects matching source
     reg.clear_selection();
-    CHECK(reg.select_by_ip("192.168.50.60"));
+    CHECK(reg.select_by_ip("198.51.100.60"));
     CHECK(reg.selected_id() == "slot:0");
 
     // QR URI encoding
-    const std::string uri = lvm::SourceRegistry::build_qr_uri("192.168.50.109", 5006, 5022, "Studio Mac");
-    CHECK(uri == "lanvid://connect?host=192.168.50.109&vport=5006&tport=5022&name=Studio%20Mac");
+    const std::string uri = lvm::SourceRegistry::build_qr_uri("198.51.100.10", 5006, 5022, "Studio Mac");
+    CHECK(uri == "lanvid://connect?host=198.51.100.10&vport=5006&tport=5022&name=Studio%20Mac");
 
     if (g_failures == 0) {
         std::printf("[PASS] test_source_registry\n");

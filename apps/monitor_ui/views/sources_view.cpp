@@ -384,7 +384,7 @@ void render_sources_view(AppState& state, const StudioPalette& pal, const Studio
 
         ImGui::TextColored(pal.text_secondary, "%s", tr(state.lang, Str::ModalManualPinIp));
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputTextWithHint("##mod_pin", "192.168.50.60", state.pin_ip_buf, sizeof(state.pin_ip_buf));
+        ImGui::InputTextWithHint("##mod_pin", "198.51.100.10", state.pin_ip_buf, sizeof(state.pin_ip_buf));
         ImGui::Dummy(ImVec2(0.0f, 14.0f));
 
         if (studio_primary_button("##mod_ok", tr(state.lang, Str::BtnApply), pal, 32.0f, 120.0f)) {

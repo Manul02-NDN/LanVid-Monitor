@@ -80,7 +80,7 @@ constexpr Entry kTable[] = {
     {"Закріплення за IP відправника", "Pin Specific Sender IP"},
     {"Прив'язати монітор до конкретної камери або ПК",
      "Bind monitor strictly to a specific camera or host"},
-    {"192.168.50.60", "192.168.50.60"},
+    {"198.51.100.10", "198.51.100.10"},
     {"Застосувати", "Apply"},
     {"Скинути", "Reset"},
     {"Скасувати", "Cancel"},
