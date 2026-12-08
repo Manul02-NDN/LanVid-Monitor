@@ -554,9 +554,10 @@ int main(int argc, char** argv) {
             } else
 #if defined(LVM_HAS_ULLC_D3D11)
             if (auto* ue = app.ullc_engine()) {
+                SDL_PumpEvents();
                 if (!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)) {
                     const uint64_t cur_seq = std::max(app.video_texture().last_seq(), last_waited_ullc_seq);
-                    if (ue->wait_for_shared_frame(cur_seq, 16u)) {
+                    if (ue->wait_for_shared_frame(cur_seq, 8u)) {
                         ++d3d11_pres.event_wake_presents;
                         last_waited_ullc_seq = std::max(cur_seq + 1u, ue->stats().frames_reconstructed);
                     }

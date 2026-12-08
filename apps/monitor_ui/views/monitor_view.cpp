@@ -58,9 +58,17 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                   state.ullc_bitrate_mbps,
                   state.ullc_qdel_p99_ms,
                   state.ullc_allow_tearing ? "Tearing-Free ON" : "VSync ON");
-    const ImVec2 rsz = ImGui::CalcTextSize(right_txt);
+    ImVec2 rsz = ImGui::CalcTextSize(right_txt);
     const float fs_btn_w = 28.0f;
     const float fs_x = bp1.x - 10.0f - fs_btn_w;
+    if (fs_x - 12.0f - rsz.x < bp0.x + 190.0f) {
+        std::snprintf(right_txt, sizeof(right_txt),
+                      "%s%s  •  %.0f fps  •  %.1f Мбіт/с",
+                      mode_lbl, port_part,
+                      state.telemetry.fps,
+                      state.ullc_bitrate_mbps);
+        rsz = ImGui::CalcTextSize(right_txt);
+    }
     {
         const ImVec2 fa(fs_x, cy - 13.0f);
         ImGui::SetCursorScreenPos(fa);
@@ -75,8 +83,12 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                              IM_COL32(230, 232, 240, 240), state.fullscreen);
     }
 
-    const float right_txt_x = std::max(bp0.x + 220.0f, fs_x - 12.0f - rsz.x);
-    dl->AddText(ImVec2(right_txt_x, cy - rsz.y * 0.5f), IM_COL32(226, 232, 240, 240), right_txt);
+    const float right_txt_x = std::max(bp0.x + 150.0f, fs_x - 12.0f - rsz.x);
+    if (right_txt_x < fs_x - 8.0f) {
+        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(fs_x - 6.0f, bp1.y), true);
+        dl->AddText(ImVec2(right_txt_x, cy - rsz.y * 0.5f), IM_COL32(226, 232, 240, 240), right_txt);
+        dl->PopClipRect();
+    }
 
     // Left: 1-click Camera Selector chips ([ Pixel 8 Pro (ON AIR) ], [ Galaxy S21 (PVW) ])
     float lx = bp0.x + 10.0f;

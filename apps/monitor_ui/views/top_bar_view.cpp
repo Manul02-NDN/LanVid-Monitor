@@ -33,15 +33,17 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
     dl->AddText(ImVec2(left_x + 30.0f, cy - bsz.y * 0.5f), to_u32(pal.text_primary), brand);
     if (fonts.medium) ImGui::PopFont();
 
-    // Subtle "Monitor" tag next to LanVid
-    if (fonts.small) ImGui::PushFont(fonts.small);
-    const char* sub_tag = "Monitor";
-    const ImVec2 ssz = ImGui::CalcTextSize(sub_tag);
-    const ImVec2 tp0(left_x + 30.0f + bsz.x + 8.0f, cy - (ssz.y + 4.0f) * 0.5f);
-    const ImVec2 tp1(tp0.x + ssz.x + 12.0f, tp0.y + ssz.y + 4.0f);
-    dl->AddRectFilled(tp0, tp1, to_u32(pal.bg_pill_track), 6.0f);
-    dl->AddText(ImVec2(tp0.x + 6.0f, tp0.y + 2.0f), to_u32(pal.text_secondary), sub_tag);
-    if (fonts.small) ImGui::PopFont();
+    // Subtle "Monitor" tag next to LanVid (hide on very compact windows < 760 px)
+    if (win_w >= 760.0f) {
+        if (fonts.small) ImGui::PushFont(fonts.small);
+        const char* sub_tag = "Monitor";
+        const ImVec2 ssz = ImGui::CalcTextSize(sub_tag);
+        const ImVec2 tp0(left_x + 30.0f + bsz.x + 8.0f, cy - (ssz.y + 4.0f) * 0.5f);
+        const ImVec2 tp1(tp0.x + ssz.x + 12.0f, tp0.y + ssz.y + 4.0f);
+        dl->AddRectFilled(tp0, tp1, to_u32(pal.bg_pill_track), 6.0f);
+        dl->AddText(ImVec2(tp0.x + 6.0f, tp0.y + 2.0f), to_u32(pal.text_secondary), sub_tag);
+        if (fonts.small) ImGui::PopFont();
+    }
 
     // ---- Center: Segmented Navigation Pill Bar (Монітор | Джерела | Моніторинг) ----
     struct TabItem {
@@ -68,7 +70,8 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
         pill_w += tab_widths[i];
     }
 
-    const float pill_x = std::max(left_x + 165.0f, p0.x + (win_w - pill_w) * 0.5f);
+    const float left_guard = (win_w >= 760.0f) ? (left_x + 165.0f) : (left_x + 38.0f + bsz.x);
+    const float pill_x = std::max(left_guard, p0.x + (win_w - pill_w) * 0.5f);
     const float pill_y = cy - tab_h * 0.5f;
     dl->AddRectFilled(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + tab_h),
                       to_u32(pal.bg_pill_track), 10.0f);
@@ -220,11 +223,11 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
                              to_u32(hov ? pal.text_primary : pal.text_secondary), state.fullscreen);
     }
 
-    // 4. UI Scale Pill (- 100% +) — exact match to screenshots!
+    // 4. UI Scale Pill (- 100% +) — hide cleanly on narrow windows so it never overlaps center tabs
     const float scale_w = 88.0f;
     const float scale_h = 26.0f;
-    rx -= (scale_w + 10.0f);
-    {
+    if (rx - (scale_w + 10.0f) > pill_x + pill_w + 10.0f) {
+        rx -= (scale_w + 10.0f);
         const ImVec2 a(rx, cy - scale_h * 0.5f);
         const ImVec2 b(a.x + scale_w, a.y + scale_h);
         dl->AddRectFilled(a, b, to_u32(pal.bg_pill_track), 8.0f);
