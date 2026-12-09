@@ -102,7 +102,10 @@ void test_concurrent_zero_tear() {
 
     auto reader_fn = [&]() {
         uint64_t last_seq = 0;
-        while (!done.load(std::memory_order_acquire)) {
+        // One extra pass after `done`: on a loaded 3-vCPU CI VM the writer can publish all 800 frames before a
+        // reader thread is first scheduled; the final pass still checks the latest frame (never 0 checks).
+        for (bool fin = false; !fin;) {
+            fin = done.load(std::memory_order_acquire);
             LvmFrameView v{};
             LvmFrameLease lease = 0;
             if (mb.acquire(last_seq, v, lease) == 1) {
