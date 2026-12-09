@@ -103,8 +103,9 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
         int cidx = 0;
         for (const auto& cam : state.ullc_cameras) {
             const char* t_tag = (cam.tally_state == 2) ? "ON AIR" : (cam.tally_state == 1 ? "PVW" : "READY");
-            char chip_lbl[128];
-            std::snprintf(chip_lbl, sizeof(chip_lbl), "%s (%s)", cam.name.c_str(), t_tag);
+            const char* os_tag = (cam.os == "ios") ? "iOS · " : (cam.os == "android") ? "Android · " : "";
+            char chip_lbl[160];
+            std::snprintf(chip_lbl, sizeof(chip_lbl), "%s (%s%s)", cam.name.c_str(), os_tag, t_tag);
             const ImVec2 csz = ImGui::CalcTextSize(chip_lbl);
             const float cw = csz.x + 28.0f;
             if (lx + cw > max_cam_x) break;

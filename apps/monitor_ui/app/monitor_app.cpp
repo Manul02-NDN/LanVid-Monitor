@@ -266,6 +266,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
                 c.stream_id = raw[i].stream_id ? raw[i].stream_id : lv_ullc_stream_id_from_uuid(c.uuid.c_str());
                 c.supports_ullc = (raw[i].supports_ullc != 0);
                 c.tally_state = raw[i].tally_state;
+                c.os = raw[i].os;
                 if (has_tdma && c.stream_id != 0) {
                     const auto asg = tdma_reg.compute_assignment(c.stream_id, t_ns);
                     if (asg.effective_tally == ullc::TallyState::ProgramOnAir) {

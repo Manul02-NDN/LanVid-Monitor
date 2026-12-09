@@ -74,6 +74,7 @@ struct DiscoveredUllcCamera {
     uint16_t stream_id = 0;
     bool supports_ullc = true;
     uint8_t tally_state = 0;  // 0=READY, 1=PVW, 2=ON AIR
+    std::string os;           // "ios", "android", ... ("" = older camera without the TXT `os` key)
 };
 
 struct AppState {
