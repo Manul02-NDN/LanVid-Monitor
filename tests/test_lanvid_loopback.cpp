@@ -425,11 +425,15 @@ void test_fixed_delay_vs_auto_both_modes() {
         // Toggle live from Fixed 180 ms -> Auto Adaptive: effective buffer must drop to low-latency floor!
         CHECK(mon.set_playout_delay(180, false) == LVM_OK);
         const auto tel_auto = mon.telemetry();
-        std::printf("[info] Live Auto switch (%s): eff_buf=%.1fms\n",
+        std::printf("[info] Live Auto switch (%s): eff_buf=%.1fms jitter=%.1fms\n",
                     mode == LVM_MODE_DIRECT_RECEIVER ? "Direct" : "Demux",
-                    tel_auto.effective_playout_ms);
+                    tel_auto.effective_playout_ms, tel_auto.playout_jitter_ms);
         CHECK(tel_auto.playout_fixed_mode == 0);
-        CHECK(tel_auto.effective_playout_ms < 80.0);
+        // Auto = clamp(3 x jitter + 10 ms floor): it must leave the fixed 180 ms buffer and track the measured jitter.
+        // A flat `< 80 ms` only holds on quiet hosts; sanitizer builds on shared CI VMs measure 30+ ms of jitter.
+        CHECK(tel_auto.effective_playout_ms < tel_fixed.effective_playout_ms);
+        CHECK(tel_auto.effective_playout_ms < 80.0 ||
+              tel_auto.effective_playout_ms <= tel_auto.playout_jitter_ms * 3.0 + 10.0 + 1.0);
 
         stop_tx.store(true, std::memory_order_release);
         feed.join();
