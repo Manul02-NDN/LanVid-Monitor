@@ -44,29 +44,76 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
 
     if (fonts.small) ImGui::PushFont(fonts.small);
 
-    // Right: Primary (:51220) / Shared Zero-Copy (OBS) + FPS • Mbps • QDel P99 • Tearing-Free ON
-    char right_txt[220];
+    // Right: Primary (:51220) / Shared Zero-Copy (OBS) + FPS • Mbps • QDel P99 • Tearing-Free ON + 2x2 Grid + Fullscreen
+    char right_txt[260];
     const char* mode_lbl = state.ullc_is_primary ? "Primary" : "Shared Zero-Copy (OBS)";
     char port_part[24] = "";
     if (state.ullc_is_primary && state.ullc_bound_port > 0) {
         std::snprintf(port_part, sizeof(port_part), " (:%u)", unsigned(state.ullc_bound_port));
     }
+    char health_part[48] = "";
+    if (state.ullc_battery_pct <= 100u) {
+        std::snprintf(health_part, sizeof(health_part), "  •  %u%%%s",
+                      unsigned(state.ullc_battery_pct),
+                      state.ullc_battery_charging ? "+" : "");
+    }
+    if (state.ullc_thermal_level >= 4u) {
+        std::strncat(health_part, " CRIT", sizeof(health_part) - std::strlen(health_part) - 1);
+    } else if (state.ullc_thermal_level >= 3u) {
+        std::strncat(health_part, " SEV", sizeof(health_part) - std::strlen(health_part) - 1);
+    }
     std::snprintf(right_txt, sizeof(right_txt),
-                  "%s%s  •  %.0f fps  •  %.1f Мбіт/с  •  QDel %.1f мс  •  %s",
+                  "%s%s  •  %.0f fps  •  %.1f Мбіт/с  •  QDel %.1f мс%s  •  %s",
                   mode_lbl, port_part,
                   state.telemetry.fps,
                   state.ullc_bitrate_mbps,
                   state.ullc_qdel_p99_ms,
+                  health_part,
                   state.ullc_allow_tearing ? "Tearing-Free ON" : "VSync ON");
     ImVec2 rsz = ImGui::CalcTextSize(right_txt);
     const float fs_btn_w = 28.0f;
     const float fs_x = bp1.x - 10.0f - fs_btn_w;
-    if (fs_x - 12.0f - rsz.x < bp0.x + 190.0f) {
+
+    // Rounded "2x2 Grid" / "Solo" toggle button right next to Fullscreen
+    const char* grid_lbl = (state.view_mode == MonitorViewMode::Quad2x2)
+                               ? (state.lang == UiLang::En ? "2x2 Grid" : "Сітка 2x2")
+                               : "2x2 Grid";
+    const ImVec2 gsz = ImGui::CalcTextSize(grid_lbl);
+    const float grid_btn_w = gsz.x + 20.0f;
+    const float grid_x = fs_x - 6.0f - grid_btn_w;
+    {
+        const ImVec2 ga(grid_x, cy - 13.0f);
+        const ImVec2 gb(grid_x + grid_btn_w, cy + 13.0f);
+        ImGui::SetCursorScreenPos(ga);
+        if (ImGui::InvisibleButton("##ullc_grid_btn", ImVec2(grid_btn_w, 26.0f))) {
+            if (cbs.on_set_view_mode) {
+                cbs.on_set_view_mode(state.view_mode == MonitorViewMode::Quad2x2
+                                         ? MonitorViewMode::Solo
+                                         : MonitorViewMode::Quad2x2);
+            }
+        }
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const bool is_quad = (state.view_mode == MonitorViewMode::Quad2x2);
+        dl->AddRectFilled(ga, gb,
+                          is_quad ? IM_COL32(59, 130, 246, 120)
+                                  : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16)),
+                          8.0f);
+        dl->AddRect(ga, gb,
+                    is_quad ? IM_COL32(96, 165, 250, 220) : IM_COL32(255, 255, 255, 42),
+                    8.0f);
+        dl->AddText(ImVec2(ga.x + 10.0f, cy - gsz.y * 0.5f),
+                    is_quad ? IM_COL32(255, 255, 255, 255) : IM_COL32(226, 232, 240, 235),
+                    grid_lbl);
+    }
+
+    if (grid_x - 12.0f - rsz.x < bp0.x + 190.0f) {
         std::snprintf(right_txt, sizeof(right_txt),
-                      "%s%s  •  %.0f fps  •  %.1f Мбіт/с",
+                      "%s%s  •  %.0f fps  •  %.1f Мбіт/с%s",
                       mode_lbl, port_part,
                       state.telemetry.fps,
-                      state.ullc_bitrate_mbps);
+                      state.ullc_bitrate_mbps,
+                      health_part);
         rsz = ImGui::CalcTextSize(right_txt);
     }
     {
@@ -83,9 +130,9 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                              IM_COL32(230, 232, 240, 240), state.fullscreen);
     }
 
-    const float right_txt_x = std::max(bp0.x + 150.0f, fs_x - 12.0f - rsz.x);
-    if (right_txt_x < fs_x - 8.0f) {
-        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(fs_x - 6.0f, bp1.y), true);
+    const float right_txt_x = std::max(bp0.x + 150.0f, grid_x - 12.0f - rsz.x);
+    if (right_txt_x < grid_x - 8.0f) {
+        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(grid_x - 6.0f, bp1.y), true);
         dl->AddText(ImVec2(right_txt_x, cy - rsz.y * 0.5f), IM_COL32(226, 232, 240, 240), right_txt);
         dl->PopClipRect();
     }
@@ -147,29 +194,246 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     if (fonts.small) ImGui::PopFont();
 }
 
-void render_firewall_warning_banner(const AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioFonts& fonts) {
-    if (!state.ullc_firewall_blocked) return;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    char msg[240];
-    const unsigned port = state.ullc_bound_port ? unsigned(state.ullc_bound_port) : 51220u;
-    if (state.lang == UiLang::En) {
-        std::snprintf(msg, sizeof(msg),
-                      "UDP port %u is blocked by Windows Firewall or router AP Isolation is enabled", port);
-    } else {
-        std::snprintf(msg, sizeof(msg),
-                      "UDP порт %u заблоковано Windows Firewall або увімкнено AP Isolation на роутері", port);
+void render_diagnostics_banners(const AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioFonts& fonts) {
+    struct DiagMsg {
+        std::string text;
+        bool is_error;
+    };
+    std::vector<DiagMsg> msgs;
+    if (state.ullc_firewall_blocked) {
+        if (state.lang == UiLang::En) {
+            msgs.push_back({"LVSP connected, but UDP video packets 51220-51235 not arriving > 1.5 s - check Windows Firewall or router AP Isolation", true});
+        } else {
+            msgs.push_back({"LVSP підключено, але пакети відео UDP 51220–51235 не надходять > 1.5 с — перевірте Windows Firewall або AP Isolation на роутері", true});
+        }
     }
-    if (fonts.medium) ImGui::PushFont(fonts.medium);
-    const ImVec2 msz = ImGui::CalcTextSize(msg);
-    const float bw = std::min(vp1.x - vp0.x - 32.0f, msz.x + 36.0f);
-    const float bh = 42.0f;
-    const ImVec2 bp0(vp0.x + ((vp1.x - vp0.x) - bw) * 0.5f, vp1.y - bh - 20.0f);
-    const ImVec2 bp1(bp0.x + bw, bp0.y + bh);
-    dl->AddRectFilled(bp0, bp1, IM_COL32(127, 29, 29, 235), 11.0f);
-    dl->AddRect(bp0, bp1, IM_COL32(248, 113, 113, 245), 11.0f, 0, 1.5f);
-    dl->AddText(ImVec2(bp0.x + (bw - msz.x) * 0.5f, bp0.y + (bh - msz.y) * 0.5f),
-                IM_COL32(254, 242, 242, 255), msg);
-    if (fonts.medium) ImGui::PopFont();
+    if (state.diag_igpu_with_dgpu) {
+        if (state.lang == UiLang::En) {
+            msgs.push_back({"Warning: rendering on integrated iGPU while a discrete GPU is available - select High-Performance GPU", false});
+        } else {
+            msgs.push_back({"Увага: рендер працює на інтегрованій iGPU за наявності дискретної відеокарти — оберіть High-Performance GPU", false});
+        }
+    }
+    if (state.diag_qwave_stopped) {
+        if (state.lang == UiLang::En) {
+            msgs.push_back({"QWAVE service is stopped - reverse C(t) channel running without CS6 / DSCP 48 priority", false});
+        } else {
+            msgs.push_back({"Служба QWAVE зупинена — зворотний канал C(t) працює без пріоритету CS6 / DSCP 48", false});
+        }
+    }
+    if (msgs.empty()) return;
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (fonts.small) ImGui::PushFont(fonts.small);
+    float cur_y = vp1.y - 16.0f;
+    for (int i = int(msgs.size()) - 1; i >= 0; --i) {
+        const auto& m = msgs[size_t(i)];
+        const ImVec2 msz = ImGui::CalcTextSize(m.text.c_str());
+        const float bw = std::min(vp1.x - vp0.x - 32.0f, msz.x + 32.0f);
+        const float bh = 34.0f;
+        const ImVec2 bp0(vp0.x + ((vp1.x - vp0.x) - bw) * 0.5f, cur_y - bh);
+        const ImVec2 bp1(bp0.x + bw, cur_y);
+        const ImU32 bg = m.is_error ? IM_COL32(127, 29, 29, 232) : IM_COL32(120, 53, 15, 228);
+        const ImU32 br = m.is_error ? IM_COL32(248, 113, 113, 240) : IM_COL32(251, 191, 36, 230);
+        const ImU32 fg = m.is_error ? IM_COL32(254, 242, 242, 255) : IM_COL32(254, 249, 195, 255);
+        dl->AddRectFilled(bp0, bp1, bg, 10.0f);
+        dl->AddRect(bp0, bp1, br, 10.0f, 0, 1.25f);
+        dl->PushClipRect(ImVec2(bp0.x + 10.0f, bp0.y), ImVec2(bp1.x - 10.0f, bp1.y), true);
+        dl->AddText(ImVec2(bp0.x + std::max(14.0f, (bw - msz.x) * 0.5f), bp0.y + (bh - msz.y) * 0.5f),
+                    fg, m.text.c_str());
+        dl->PopClipRect();
+        cur_y -= (bh + 6.0f);
+    }
+    if (fonts.small) ImGui::PopFont();
+}
+
+void draw_compact_audio_meter(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float peak_dbfs, float rms_dbfs) {
+    const float w = std::max(1.0f, p1.x - p0.x);
+    const float h = std::max(1.0f, p1.y - p0.y);
+    dl->AddRectFilled(p0, p1, IM_COL32(15, 18, 24, 220), 3.0f);
+
+    // Map -60 dBFS .. 0 dBFS to [0..1]
+    const auto norm = [](float db) {
+        return std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+    };
+    const float rms_n = norm(rms_dbfs);
+    const float peak_n = norm(peak_dbfs);
+
+    if (rms_n > 0.01f) {
+        const float fill_h = h * rms_n;
+        const ImU32 col = (peak_dbfs >= -1.5f)
+                              ? IM_COL32(239, 68, 68, 245)
+                              : ((peak_dbfs >= -12.0f) ? IM_COL32(245, 158, 11, 240)
+                                                       : IM_COL32(34, 197, 94, 235));
+        dl->AddRectFilled(ImVec2(p0.x + 1.0f, p1.y - fill_h), ImVec2(p1.x - 1.0f, p1.y - 1.0f), col, 2.0f);
+    }
+    if (peak_n > 0.02f) {
+        const float py = std::clamp(p1.y - h * peak_n, p0.y + 1.0f, p1.y - 2.0f);
+        const ImU32 pcol = (peak_dbfs >= -1.5f) ? IM_COL32(254, 202, 202, 255) : IM_COL32(226, 232, 240, 235);
+        dl->AddLine(ImVec2(p0.x + 1.0f, py), ImVec2(p1.x - 1.0f, py), pcol, 1.5f);
+    }
+    (void)w;
+}
+
+void render_quad_multiview(AppState& state, const std::array<const VideoTexture*, 4>& quad_textures,
+                           ImVec2 vp0, ImVec2 vp1, const StudioPalette& pal, const StudioFonts& fonts,
+                           const MonitorViewCallbacks& cbs) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float gutter = 8.0f;
+    const float pad = 6.0f;
+    const float inner_w = std::max(100.0f, (vp1.x - vp0.x) - pad * 2.0f - gutter);
+    const float inner_h = std::max(100.0f, (vp1.y - vp0.y) - pad * 2.0f - gutter);
+    const float cell_w = inner_w * 0.5f;
+    const float cell_h = inner_h * 0.5f;
+
+    for (int i = 0; i < 4; ++i) {
+        const int col = i % 2;
+        const int row = i / 2;
+        const ImVec2 c0(vp0.x + pad + float(col) * (cell_w + gutter),
+                        vp0.y + pad + float(row) * (cell_h + gutter));
+        const ImVec2 c1(c0.x + cell_w, c0.y + cell_h);
+
+        const auto& tile = state.quad_tiles[size_t(i)];
+        const VideoTexture* tex = quad_textures[size_t(i)];
+        const float round = 10.0f;
+
+        // Cell background
+        dl->AddRectFilled(c0, c1, IM_COL32(14, 16, 22, 255), round);
+
+        // Clickable tile hit area (instant jump to Solo on click!)
+        char btn_id[32];
+        std::snprintf(btn_id, sizeof(btn_id), "##quad_tile_%d", i);
+        ImGui::SetCursorScreenPos(c0);
+        const bool clicked = ImGui::InvisibleButton(btn_id, ImVec2(cell_w, cell_h));
+        const bool hovered = ImGui::IsItemHovered();
+        if (tile.assigned && hovered) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        if (tile.assigned && clicked && cbs.on_open_tile_solo) {
+            cbs.on_open_tile_solo(i);
+        }
+
+        if (tile.assigned && tex && tex->has_frame()) {
+            // 16:9 aspect-preserving video inside tile (letterbox/pillarbox for 1080p & 720p)
+            const ImVec4 r = fit_aspect(ImVec2(c0.x + 2.0f, c0.y + 2.0f),
+                                        ImVec2(c1.x - 2.0f, c1.y - 2.0f),
+                                        tex->width(), tex->height());
+            dl->AddImage(tex->imgui_texture_id(), ImVec2(r.x, r.y), ImVec2(r.z, r.w));
+        } else if (tile.assigned) {
+            // Connecting / waiting for first video frame
+            if (fonts.small) ImGui::PushFont(fonts.small);
+            char wait_txt[96];
+            std::snprintf(wait_txt, sizeof(wait_txt), "%d. %s — %s",
+                          i + 1, tile.name.c_str(),
+                          state.lang == UiLang::En ? "Connecting..." : "Підключення...");
+            const ImVec2 wsz = ImGui::CalcTextSize(wait_txt);
+            dl->AddText(ImVec2(c0.x + (cell_w - wsz.x) * 0.5f, c0.y + (cell_h - wsz.y) * 0.5f),
+                        IM_COL32(148, 163, 184, 220), wait_txt);
+            if (fonts.small) ImGui::PopFont();
+        } else {
+            // Empty slot: clean dark mDNS waiting card (0 GPU/CPU load, no flicker)
+            const ImVec2 center(c0.x + cell_w * 0.5f, c0.y + cell_h * 0.5f);
+            dl->AddCircle(ImVec2(center.x, center.y - 14.0f), 16.0f, IM_COL32(100, 116, 139, 70), 24, 1.5f);
+            if (fonts.small) ImGui::PushFont(fonts.small);
+            char slot_num[8];
+            std::snprintf(slot_num, sizeof(slot_num), "%d", i + 1);
+            const ImVec2 nsz = ImGui::CalcTextSize(slot_num);
+            dl->AddText(ImVec2(center.x - nsz.x * 0.5f, center.y - 14.0f - nsz.y * 0.5f),
+                        IM_COL32(148, 163, 184, 160), slot_num);
+            const char* empty_msg = state.lang == UiLang::En ? "Waiting for camera..." : "Очікування камери...";
+            const ImVec2 esz = ImGui::CalcTextSize(empty_msg);
+            dl->AddText(ImVec2(center.x - esz.x * 0.5f, center.y + 10.0f),
+                        IM_COL32(100, 116, 139, 185), empty_msg);
+            if (fonts.small) ImGui::PopFont();
+        }
+
+        // Thin rounded Tally border around tile: Red = ON AIR, Green = PREVIEW, Neutral Gray = STANDBY
+        ImU32 border_col = IM_COL32(100, 116, 139, 95);
+        float border_thick = 1.25f;
+        if (tile.assigned) {
+            if (tile.tally_state == 2u) {
+                border_col = IM_COL32(239, 68, 68, 240);
+                border_thick = 2.6f;
+            } else if (tile.tally_state == 1u) {
+                border_col = IM_COL32(34, 197, 94, 220);
+                border_thick = 2.0f;
+            } else {
+                border_col = hovered ? IM_COL32(148, 163, 184, 200) : IM_COL32(100, 116, 139, 140);
+                border_thick = 1.4f;
+            }
+        }
+        dl->AddRect(ImVec2(c0.x + 1.0f, c0.y + 1.0f), ImVec2(c1.x - 1.0f, c1.y - 1.0f),
+                    border_col, round, 0, border_thick);
+
+        // Minimalist bottom HUD pill + live audio meter bar on assigned tiles
+        if (tile.assigned) {
+            if (fonts.small) ImGui::PushFont(fonts.small);
+
+            // Vertical live audio level meter on bottom-right of tile
+            const float meter_w = 8.0f;
+            const float meter_h = std::min(76.0f, cell_h * 0.36f);
+            const ImVec2 mp0(c1.x - 10.0f - meter_w, c1.y - 10.0f - meter_h);
+            const ImVec2 mp1(c1.x - 10.0f, c1.y - 10.0f);
+            draw_compact_audio_meter(dl, mp0, mp1, tile.audio_peak_dbfs, tile.audio_rms_dbfs);
+
+            // Compact rounded status pill at bottom-left
+            char pill_txt[220];
+            char res_part[32] = "";
+            if (tile.height > 0) {
+                std::snprintf(res_part, sizeof(res_part), "%dp%.0f", tile.height,
+                              tile.fps > 1.0f ? tile.fps : 60.0f);
+            } else {
+                std::snprintf(res_part, sizeof(res_part), "--");
+            }
+            char bat_part[32] = "";
+            if (tile.battery_pct <= 100u) {
+                std::snprintf(bat_part, sizeof(bat_part), " • %u%%%s",
+                              unsigned(tile.battery_pct), tile.battery_charging ? "+" : "");
+            }
+            char therm_part[24] = "";
+            if (tile.thermal_level >= 4u) {
+                std::snprintf(therm_part, sizeof(therm_part), " • CRIT");
+            } else if (tile.thermal_level >= 3u) {
+                std::snprintf(therm_part, sizeof(therm_part), " • SEV");
+            }
+            std::snprintf(pill_txt, sizeof(pill_txt), "%d. %s  •  %s  •  %.1fM  •  %s%s%s",
+                          i + 1,
+                          tile.name.c_str(),
+                          res_part,
+                          tile.bitrate_mbps,
+                          tile.is_primary ? "PRI" : "SHM",
+                          bat_part,
+                          therm_part);
+
+            const ImVec2 tsz = ImGui::CalcTextSize(pill_txt);
+            const float max_pw = std::max(80.0f, (mp0.x - 8.0f) - (c0.x + 10.0f));
+            const float pw = std::min(max_pw, tsz.x + 28.0f);
+            const float ph = 26.0f;
+            const ImVec2 pp0(c0.x + 10.0f, c1.y - 10.0f - ph);
+            const ImVec2 pp1(pp0.x + pw, c1.y - 10.0f);
+
+            const bool warn_health = (tile.battery_pct <= 15u && !tile.battery_charging) ||
+                                     (tile.thermal_level >= 3u);
+            dl->AddRectFilled(pp0, pp1, IM_COL32(15, 18, 24, 210), 8.5f);
+            dl->AddRect(pp0, pp1,
+                        warn_health ? IM_COL32(245, 158, 11, 210) : IM_COL32(255, 255, 255, 34),
+                        8.5f);
+
+            const ImU32 dot_c = (tile.tally_state == 2u)
+                                    ? IM_COL32(239, 68, 68, 255)
+                                    : (tile.tally_state == 1u ? IM_COL32(34, 197, 94, 255)
+                                                              : IM_COL32(148, 163, 184, 220));
+            dl->AddCircleFilled(ImVec2(pp0.x + 10.0f, (pp0.y + pp1.y) * 0.5f), 3.6f, dot_c, 12);
+            dl->PushClipRect(ImVec2(pp0.x + 18.0f, pp0.y), ImVec2(pp1.x - 6.0f, pp1.y), true);
+            dl->AddText(ImVec2(pp0.x + 19.0f, pp0.y + (ph - tsz.y) * 0.5f),
+                        warn_health ? IM_COL32(253, 230, 138, 255) : IM_COL32(241, 245, 249, 245),
+                        pill_txt);
+            dl->PopClipRect();
+
+            if (fonts.small) ImGui::PopFont();
+        }
+    }
+    (void)pal;
 }
 
 void render_overlay_hud(AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioPalette& pal,
@@ -382,11 +646,17 @@ void render_empty_state_card(AppState& state, ImVec2 vp0, ImVec2 vp1, const Stud
 
 }  // namespace
 
-void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_t now_ms,
-                         const StudioPalette& pal, const StudioFonts& fonts,
+void render_monitor_view(AppState& state, const VideoTexture& video_tex,
+                         const std::array<const VideoTexture*, 4>& quad_textures,
+                         uint64_t now_ms, const StudioPalette& pal, const StudioFonts& fonts,
                          const MonitorViewCallbacks& cbs) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const bool mouse_idle_hide = state.ullc_active && video_tex.has_frame() && !state.hud_pinned &&
+    bool any_quad_frame = false;
+    for (const VideoTexture* qt : quad_textures) {
+        if (qt && qt->has_frame()) any_quad_frame = true;
+    }
+    const bool any_live = video_tex.has_frame() || any_quad_frame;
+    const bool mouse_idle_hide = state.ullc_active && any_live && !state.hud_pinned &&
                                  (now_ms > state.last_mouse_move_ms + 2500ull);
     const bool edge_to_edge = state.fullscreen || mouse_idle_hide;
     const float pad_x = edge_to_edge ? 0.0f : 20.0f;
@@ -415,12 +685,16 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_
         if (cbs.on_toggle_fullscreen) cbs.on_toggle_fullscreen();
     }
 
-    // Render GPU video frame (aspect-preserving, zero-tear)
-    const bool show_video = video_tex.has_frame() &&
-                            (state.telemetry.state == LVM_STATE_STREAMING ||
-                             state.telemetry.state == LVM_STATE_SIGNAL_LOST ||
-                             state.telemetry.state == LVM_STATE_SWITCHING);
-    if (show_video) {
+    // Render GPU video frame (aspect-preserving, zero-tear) — Solo or 2x2 Quad Multiview!
+    const bool show_video = (state.view_mode == MonitorViewMode::Quad2x2)
+                                ? true
+                                : (video_tex.has_frame() &&
+                                   (state.telemetry.state == LVM_STATE_STREAMING ||
+                                    state.telemetry.state == LVM_STATE_SIGNAL_LOST ||
+                                    state.telemetry.state == LVM_STATE_SWITCHING));
+    if (state.view_mode == MonitorViewMode::Quad2x2) {
+        render_quad_multiview(state, quad_textures, vp0, vp1, pal, fonts, cbs);
+    } else if (show_video) {
         const ImVec4 r = fit_aspect(ImVec2(vp0.x + 2.0f, vp0.y + 2.0f),
                                     ImVec2(vp1.x - 2.0f, vp1.y - 2.0f),
                                     video_tex.width(), video_tex.height());
@@ -435,8 +709,8 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_
         render_empty_state_card(state, vp0, vp1, pal, fonts, cbs);
     }
 
-    // Gate M5.2 Section 4.3: Thin Tally border glow (Red = Program ON AIR, Green = Preview)
-    if (state.ullc_active && show_video) {
+    // Gate M5.2 Section 4.3: Thin Tally border glow in Solo mode (Red = Program ON AIR, Green = Preview)
+    if (state.view_mode == MonitorViewMode::Solo && state.ullc_active && show_video) {
         if (state.ullc_tally_state == 2) {
             dl->AddRect(ImVec2(vp0.x + 1.0f, vp0.y + 1.0f), ImVec2(vp1.x - 1.0f, vp1.y - 1.0f),
                         IM_COL32(239, 68, 68, 235), vp_round, 0, 2.5f);
@@ -446,13 +720,13 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_
         }
     }
 
-    // Gate M5.2 Section 5: Windows Firewall / AP Isolation red warning banner
-    render_firewall_warning_banner(state, vp0, vp1, fonts);
+    // Gate M9: Auto-diagnostics banners (UDP Firewall/AP Isolation, iGPU with dGPU, QWAVE stopped)
+    render_diagnostics_banners(state, vp0, vp1, fonts);
 
     // Show rounded semi-transparent top bar (auto-hides after 2.5 s mouse idle when streaming!)
     const bool recent_mouse = (now_ms <= state.last_mouse_move_ms + 2500ull);
     const bool popup_open = ImGui::IsPopupOpen("##hud_src_popup");
-    if (state.ullc_active || !state.ullc_cameras.empty()) {
+    if (state.ullc_active || !state.ullc_cameras.empty() || state.view_mode == MonitorViewMode::Quad2x2) {
         if (state.hud_pinned || recent_mouse || !show_video) {
             render_ullc_floating_top_bar(state, vp0, vp1, pal, fonts, cbs);
         }

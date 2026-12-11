@@ -3,6 +3,7 @@
 // shared texture ring on Windows) to SDL3 + Dear ImGui views.
 
 #include <SDL3/SDL.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -53,6 +54,7 @@ public:
                            bool allow_tearing = false) {
         if (d3d_dev_ != dev) {
             video_tex_.destroy();
+            for (auto& qt : quad_tex_) qt.destroy();
         }
         d3d_dev_ = dev;
         d3d_ctx_ = ctx;
@@ -70,6 +72,8 @@ public:
     void set_theme(UiThemeMode mode);
     void set_lang(UiLang lang);
     void set_fullscreen(bool fs);
+    void set_view_mode(MonitorViewMode mode, uint64_t now_ms);
+    void open_quad_tile_solo(int tile_idx, uint64_t now_ms);
     void select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms);
 
     uint16_t bound_video_port() const noexcept { return state_.telemetry.bound_video_port; }
@@ -91,6 +95,9 @@ private:
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);
     void stop_current_ullc(bool allow_lvsp_stop);
+    void sync_quad_receivers();
+    void stop_quad_tile(int idx, bool allow_lvsp_stop);
+    void stop_all_quad_tiles(bool allow_lvsp_stop);
     void run_lvsp_discovery_worker();
 #endif
 
@@ -107,6 +114,37 @@ private:
         uint16_t lvsp_port = 5029;
         uint16_t stream_id = 0;
     };
+    struct QuadSlotCoord {
+        uint16_t stream_id = 0;
+        uint16_t bound_port = 0;
+        bool is_primary = false;
+        uint64_t rx_packets = 0;
+        std::string cam_ip;
+        uint16_t cam_lvsp_port = 5029;
+        bool has_epoch_update = false;
+        uint8_t epoch_id = 0;
+        uint8_t thermal_level = 0;
+        uint8_t battery_pct = 255;
+        bool battery_charging = false;
+        uint64_t tx_frames = 0;
+        uint32_t hal_p50_us = 0;
+        uint16_t ctrl_port = 0;
+        bool lvsp_connected = false;
+    };
+    struct QuadSlotRuntime {
+        std::unique_ptr<ullc::UllcD3d11ReceiverEngine> engine;
+        std::string uuid;
+        std::string name;
+        std::string ip;
+        std::string os;
+        uint16_t lvsp_port = 5029;
+        uint16_t stream_id = 0;
+        uint64_t fps_prev_seq = 0;
+        uint64_t fps_prev_ms = 0;
+        double measured_fps = 0.0;
+    };
+    std::array<QuadSlotRuntime, 4> quad_slots_{};
+    std::array<QuadSlotCoord, 4> quad_coord_{};
     std::unique_ptr<ullc::UllcD3d11ReceiverEngine> ullc_engine_;
     bool cli_pinned_ullc_ = false;
     bool ullc_audit_hash_ = false;
@@ -134,6 +172,9 @@ private:
     std::string coord_cam_ip_;
     uint16_t coord_cam_lvsp_port_ = 5029;
     uint8_t worker_epoch_id_ = 0;
+    uint8_t worker_thermal_level_ = 0;
+    uint8_t worker_battery_pct_ = 255;
+    bool worker_battery_charging_ = false;
     uint64_t worker_tx_frames_ = 0;
     uint32_t worker_hal_p50_us_ = 0;
     uint16_t worker_ctrl_port_ = 0;
@@ -142,6 +183,7 @@ private:
 #endif
     lvm::Monitor monitor_;
     VideoTexture video_tex_;
+    std::array<VideoTexture, 4> quad_tex_{};
     AppState state_;
     StudioFonts fonts_;
     bool theme_dirty_ = true;

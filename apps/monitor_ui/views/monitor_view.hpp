@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <string>
 
@@ -12,6 +13,8 @@ namespace lvm::ui {
 struct MonitorViewCallbacks {
     std::function<void(const std::string&)> on_select_source;
     std::function<void(const std::string&)> on_select_ullc_camera;
+    std::function<void(int)> on_open_tile_solo;
+    std::function<void(MonitorViewMode)> on_set_view_mode;
     std::function<void()> on_refresh_ullc_cameras;
     std::function<void()> on_request_idr;
     std::function<void()> on_save_snapshot;
@@ -23,8 +26,9 @@ struct MonitorViewCallbacks {
     std::function<void(const std::string&)> on_audio_device_changed;
 };
 
-void render_monitor_view(AppState& state, const VideoTexture& video_tex, uint64_t now_ms,
-                         const StudioPalette& pal, const StudioFonts& fonts,
+void render_monitor_view(AppState& state, const VideoTexture& video_tex,
+                         const std::array<const VideoTexture*, 4>& quad_textures,
+                         uint64_t now_ms, const StudioPalette& pal, const StudioFonts& fonts,
                          const MonitorViewCallbacks& cbs);
 
 }  // namespace lvm::ui

@@ -77,6 +77,35 @@ struct DiscoveredUllcCamera {
     std::string os;           // "ios", "android", ... ("" = older camera without the TXT `os` key)
 };
 
+enum class MonitorViewMode {
+    Solo = 0,
+    Quad2x2 = 1,
+};
+
+struct QuadTileState {
+    bool assigned = false;
+    std::string uuid;
+    std::string name;
+    std::string ip;
+    std::string os;
+    uint16_t stream_id = 0;
+    uint16_t bound_udp_port = 0;
+    bool is_primary = false;
+    bool has_frame = false;
+    int width = 0;
+    int height = 0;
+    float fps = 0.0f;
+    float bitrate_mbps = 0.0f;
+    float qdel_p99_ms = 0.0f;
+    uint8_t tally_state = 0;      // 0=STANDBY, 1=PVW, 2=ON AIR (PGM)
+    uint8_t thermal_level = 0;    // 0..4 (3=SEVERE, 4=CRITICAL)
+    uint8_t battery_pct = 255;    // 0..100, 255=unknown
+    bool battery_charging = false;
+    float audio_peak_dbfs = -120.0f;
+    float audio_rms_dbfs = -120.0f;
+    bool firewall_blocked = false;
+};
+
 struct AppState {
     ActiveTab tab = ActiveTab::Monitor;
     UiLang lang = UiLang::Uk;
@@ -87,7 +116,12 @@ struct AppState {
     bool hud_pinned = false;
     bool auto_save_config = true;
 
-    // Gate M5.2 ULLC auto-discovery, Shared Zero-Copy / Primary status, Tally & Firewall diagnostics
+    // Gate M9: Director 2x2 Quad Multiview <-> Solo mode
+    MonitorViewMode view_mode = MonitorViewMode::Solo;
+    int solo_tile_index = 0;
+    std::array<QuadTileState, 4> quad_tiles{};
+
+    // Gate M5.2 / M9 ULLC auto-discovery, Shared Zero-Copy / Primary status, Tally, Health & Auto-Diagnostics
     std::vector<DiscoveredUllcCamera> ullc_cameras;
     std::string selected_ullc_uuid;
     uint16_t active_ullc_stream_id = 0;
@@ -96,9 +130,16 @@ struct AppState {
     bool ullc_is_primary = false;
     bool ullc_allow_tearing = false;
     uint8_t ullc_tally_state = 0;  // 0=READY, 1=PVW, 2=ON AIR
+    uint8_t ullc_thermal_level = 0;
+    uint8_t ullc_battery_pct = 255;
+    bool ullc_battery_charging = false;
+    float ullc_audio_peak_dbfs = -120.0f;
+    float ullc_audio_rms_dbfs = -120.0f;
     float ullc_qdel_p99_ms = 0.0f;
     float ullc_bitrate_mbps = 0.0f;
     bool ullc_firewall_blocked = false;
+    bool diag_igpu_with_dgpu = false;
+    bool diag_qwave_stopped = false;
     uint64_t ullc_cam_tx_frames = 0;
 
     // Live cached snapshots refreshed at 4..10 Hz
