@@ -436,10 +436,10 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.width = 1920;
                         scmd.height = 1080;
                         scmd.fps = 60;
-                        scmd.on_air_kbps = 55000;
-                        scmd.preview_kbps = 55000;
+                        scmd.on_air_kbps = 40000;
+                        scmd.preview_kbps = 40000;
                         scmd.auto_tally_bitrate = 0;
-                        scmd.initial_tally = 2;  // Standalone Monitor Primary defaults to crisp On-Air 55 Mbps Studio HQ
+                        scmd.initial_tally = 2;  // Standalone Monitor Primary defaults to crisp On-Air 40 Mbps Studio HQ
 
                         LV_UllcStartAck ack{};
                         if (lv_ullc_pc_client_send_start(lvsp_client, &scmd, &ack, 800) == 0 && ack.status == 0) {
