@@ -85,8 +85,13 @@ set_target_properties(lanvid_monitor_app PROPERTIES
   OUTPUT_NAME "LanVidMonitor"
 )
 if(WIN32)
-  # Keep main() entry point cleanly while building a desktop app
-  set_target_properties(lanvid_monitor_app PROPERTIES WIN32_EXECUTABLE OFF)
+  # True Windows GUI subsystem (zero black console window) while keeping standard main() entry point
+  set_target_properties(lanvid_monitor_app PROPERTIES WIN32_EXECUTABLE ON)
+  if(MSVC)
+    target_link_options(lanvid_monitor_app PRIVATE /ENTRY:mainCRTStartup)
+  elseif(MINGW)
+    target_link_options(lanvid_monitor_app PRIVATE -mwindows)
+  endif()
 endif()
 
 target_include_directories(lanvid_monitor_app PRIVATE
