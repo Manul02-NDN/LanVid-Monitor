@@ -119,7 +119,7 @@ struct Win32D3d11Presenter {
         return SUCCEEDED(hr) && rtv != nullptr;
     }
 
-    bool init(SDL_Window* window, uint64_t preferred_luid) {
+    bool init(SDL_Window* window, uint64_t preferred_luid, bool want_tearing = false) {
         HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(
             SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
 
@@ -145,7 +145,9 @@ struct Win32D3d11Presenter {
         }
 
         IDXGIFactory5* fac5 = nullptr;
-        if (SUCCEEDED(fac2->QueryInterface(__uuidof(IDXGIFactory5), reinterpret_cast<void**>(&fac5))) && fac5) {
+        allow_tearing = false;
+        if (want_tearing &&
+            SUCCEEDED(fac2->QueryInterface(__uuidof(IDXGIFactory5), reinterpret_cast<void**>(&fac5))) && fac5) {
             BOOL tearing_ok = FALSE;
             if (SUCCEEDED(fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
                                                     &tearing_ok, sizeof(tearing_ok)))) {
@@ -224,7 +226,7 @@ struct Win32D3d11Presenter {
         sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = 2;
+        sd.BufferCount = allow_tearing ? 2u : 3u;
         sd.Scaling = DXGI_SCALING_NONE;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
@@ -277,8 +279,9 @@ struct Win32D3d11Presenter {
             return S_OK;
         }
         if (!swap_chain) return E_FAIL;
+        const UINT sync_interval = allow_tearing ? 0u : 1u;
         const UINT flags = allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-        const HRESULT hr = swap_chain->Present(0, flags);
+        const HRESULT hr = swap_chain->Present(sync_interval, flags);
         if (SUCCEEDED(hr) && allow_tearing) {
             ++tearing_presents;
         }
@@ -300,6 +303,7 @@ struct Win32D3d11Presenter {
 int main(int argc, char** argv) {
     lvm::ui::AppLaunchOptions opts;
     bool demo_loopback = false;
+    bool opt_allow_tearing = false;
     std::string capture_dir;
     double run_seconds = 0.0;
     std::string stats_out_path;
@@ -328,6 +332,8 @@ int main(int argc, char** argv) {
             opts.disable_config_io = true;
         } else if (arg == "--ullc-audit-hash") {
             opts.ullc_audit_hash = true;
+        } else if (arg == "--tearing") {
+            opt_allow_tearing = true;
         } else if (arg == "--fullscreen") {
             opts.initial_fullscreen = true;
         } else if (arg == "--run-seconds" && i + 1 < argc) {
@@ -384,7 +390,7 @@ int main(int argc, char** argv) {
         }
     }
 #endif
-    if (capture_dir.empty() && d3d11_pres.init(window, preferred_obs_luid)) {
+    if (capture_dir.empty() && d3d11_pres.init(window, preferred_obs_luid, opt_allow_tearing)) {
         using_native_d3d11 = true;
     }
 #endif
@@ -514,13 +520,13 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
         if (using_native_d3d11) {
 #if defined(LVM_HAS_ULLC_D3D11)
-            if (auto* ue_chk = app.ullc_engine()) {
+            if (auto* ue_chk = app.active_display_ullc_engine()) {
                 const uint64_t eng_luid = ue_chk->stats().adapter_luid;
                 if (eng_luid != 0ull && eng_luid != d3d11_pres.adapter_luid) {
                     app.set_d3d11_context(nullptr, nullptr, 0ull);
                     ImGui_ImplDX11_Shutdown();
                     d3d11_pres.shutdown();
-                    if (d3d11_pres.init(window, eng_luid)) {
+                    if (d3d11_pres.init(window, eng_luid, opt_allow_tearing)) {
                         ImGui_ImplDX11_Init(d3d11_pres.device, d3d11_pres.ctx);
                         app.set_d3d11_context(d3d11_pres.device, d3d11_pres.ctx, d3d11_pres.adapter_luid,
                                               d3d11_pres.allow_tearing);
@@ -549,25 +555,27 @@ int main(int argc, char** argv) {
             d3d11_pres.ctx->ClearRenderTargetView(d3d11_pres.rtv, clear_col);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
             const HRESULT hr_p = d3d11_pres.present();
-            if (hr_p == DXGI_STATUS_OCCLUDED) {
-                SDL_Delay(5);
-            } else
+            if (hr_p == DXGI_STATUS_OCCLUDED || d3d11_pres.headless_session0) {
+                SDL_Delay(16);
+            } else if (d3d11_pres.allow_tearing) {
 #if defined(LVM_HAS_ULLC_D3D11)
-            if (auto* ue = app.ullc_engine()) {
-                SDL_PumpEvents();
-                if (!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)) {
-                    const uint64_t cur_seq = std::max(app.video_texture().last_seq(), last_waited_ullc_seq);
-                    if (ue->wait_for_shared_frame(cur_seq, 8u)) {
-                        ++d3d11_pres.event_wake_presents;
-                        last_waited_ullc_seq = std::max(cur_seq + 1u, ue->stats().frames_reconstructed);
+                if (auto* ue = app.active_display_ullc_engine()) {
+                    SDL_PumpEvents();
+                    if (!SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)) {
+                        const auto& disp_tex = app.active_display_video_texture();
+                        const uint64_t cur_seq = std::max(disp_tex.last_seq(), last_waited_ullc_seq);
+                        if (ue->wait_for_shared_frame(cur_seq, 8u)) {
+                            ++d3d11_pres.event_wake_presents;
+                            last_waited_ullc_seq = std::max(cur_seq + 1u, ue->stats().frames_reconstructed);
+                        }
                     }
-                }
-            } else
+                } else
 #endif
-            if (!app.video_texture().has_frame()) {
-                SDL_Delay(2);
-            } else {
-                SDL_Delay(1);
+                if (!app.active_display_video_texture().has_frame()) {
+                    SDL_Delay(8);
+                } else {
+                    SDL_Delay(1);
+                }
             }
         } else
 #endif
@@ -612,7 +620,7 @@ int main(int argc, char** argv) {
             out << "display_hz=" << d3d11_pres.display_hz << "\n";
             out << "display_max_hz=" << d3d11_pres.display_max_hz << "\n";
 #if defined(LVM_HAS_ULLC_D3D11)
-            if (auto* ue = app.ullc_engine()) {
+            if (auto* ue = app.active_display_ullc_engine()) {
                 const auto ust = ue->stats();
                 out << "ullc_is_primary=" << (ust.is_primary ? 1 : 0) << "\n";
                 out << "ullc_rx_packets=" << ust.rx_packets << "\n";

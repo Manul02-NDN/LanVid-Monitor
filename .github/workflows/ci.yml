@@ -64,6 +64,8 @@ jobs:
             sudo unzip -o -q "$RUNNER_TEMP/ninja-mac.zip" -d /usr/local/bin
             sudo chmod +x /usr/local/bin/ninja
           fi
+          sudo sysctl -w kern.ipc.maxsockbuf=16777216 || true
+          sudo sysctl -w net.inet.udp.recvspace=4194304 || true
 
       - name: Build & Install LanVidSDK
         shell: bash

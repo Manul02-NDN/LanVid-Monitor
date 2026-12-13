@@ -35,6 +35,36 @@ namespace lvm::ui {
 MonitorApp::MonitorApp() = default;
 MonitorApp::~MonitorApp() { shutdown(); }
 
+const VideoTexture& MonitorApp::active_display_video_texture() const noexcept {
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    if (ullc_engine_) return video_tex_;
+    if (state_.view_mode == MonitorViewMode::Solo &&
+        state_.solo_tile_index >= 0 && state_.solo_tile_index < 4 &&
+        quad_slots_[size_t(state_.solo_tile_index)].engine) {
+        return quad_tex_[size_t(state_.solo_tile_index)];
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        if (quad_slots_[i].engine) return quad_tex_[i];
+    }
+#endif
+    return video_tex_;
+}
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+ullc::UllcD3d11ReceiverEngine* MonitorApp::active_display_ullc_engine() const noexcept {
+    if (ullc_engine_) return ullc_engine_.get();
+    if (state_.view_mode == MonitorViewMode::Solo &&
+        state_.solo_tile_index >= 0 && state_.solo_tile_index < 4 &&
+        quad_slots_[size_t(state_.solo_tile_index)].engine) {
+        return quad_slots_[size_t(state_.solo_tile_index)].engine.get();
+    }
+    for (const auto& qs : quad_slots_) {
+        if (qs.engine) return qs.engine.get();
+    }
+    return nullptr;
+}
+#endif
+
 namespace {
 
 std::string default_snapshot_path() {

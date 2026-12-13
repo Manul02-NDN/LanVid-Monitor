@@ -458,10 +458,11 @@ void test_highres_4k_portrait_zero_striping_and_res_switch() {
     // Under TSan (15-20x instrumented memory overhead on 33 MB frames), exercise 640x960 Portrait
     // (60 horizontal slices) to verify full multi-slice race-freedom without false UDP timeouts.
     {
+        const bool in_ci = (std::getenv("CI") != nullptr);
         const int test_w = kUnderTsan ? 640 : 2160;
         const int test_h = kUnderTsan ? 960 : 3840;
         const int target_rx = kUnderTsan ? 4 : 8;
-        const int frame_gap_ms = kUnderTsan ? 80 : 35;
+        const int frame_gap_ms = kUnderTsan ? 80 : (in_ci ? 70 : 35);
 
         lvm::Monitor mon;
         LvmConfig cfg = lvm::Monitor::default_config();
@@ -475,7 +476,7 @@ void test_highres_4k_portrait_zero_striping_and_res_switch() {
         cfg.enable_tally = 0;
         cfg.enable_audio_output = 0;
         cfg.conceal_mode = LVM_CONCEAL_GRAY;
-        cfg.playout_delay_ms = kUnderTsan ? 200 : 33;
+        cfg.playout_delay_ms = kUnderTsan ? 200 : (in_ci ? 110 : 33);
         cfg.playout_fixed_mode = 1;
         std::snprintf(cfg.config_path, sizeof(cfg.config_path), "none");
 

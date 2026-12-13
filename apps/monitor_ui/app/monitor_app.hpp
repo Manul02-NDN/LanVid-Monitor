@@ -81,8 +81,10 @@ public:
     lvm::Monitor& monitor() noexcept { return monitor_; }
     AppState& state() noexcept { return state_; }
     const VideoTexture& video_texture() const noexcept { return video_tex_; }
+    const VideoTexture& active_display_video_texture() const noexcept;
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     ullc::UllcD3d11ReceiverEngine* ullc_engine() const noexcept { return ullc_engine_.get(); }
+    ullc::UllcD3d11ReceiverEngine* active_display_ullc_engine() const noexcept;
 #endif
 
 private:
