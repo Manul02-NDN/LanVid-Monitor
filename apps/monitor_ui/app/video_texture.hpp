@@ -40,6 +40,7 @@ public:
 #if defined(_WIN32)
     // Native D3D11 upload for standard LanVid CPU frames when running on DXGI_PRESENT_ALLOW_TEARING swapchain.
     bool update_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm::Monitor& monitor);
+    bool save_ppm_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, const char* path) const;
 
 #if defined(LVM_HAS_ULLC_D3D11)
     // Zero-copy D3D11 shared-handle acquire for ULLC v12.2 8-slot KMT ring (OpenSharedResource).

@@ -77,6 +77,25 @@ struct DiscoveredUllcCamera {
     std::string os;           // "ios", "android", ... ("" = older camera without the TXT `os` key)
 };
 
+// A ULLC camera also streams its microphone over LVSP :5006, which registers a video-less (0x0) legacy
+// source with the same IP. That shadow entry must not be listed or counted as a second camera.
+inline bool is_shadowed_by_ullc_camera(const LvmSourceInfo& s, const std::vector<DiscoveredUllcCamera>& cams) {
+    if (s.width > 0) return false;
+    for (const auto& c : cams) {
+        if (!c.ip.empty() && c.ip == s.sender_ip) return true;
+    }
+    return false;
+}
+
+inline uint32_t count_visible_legacy_sources(const std::vector<LvmSourceInfo>& sources,
+                                             const std::vector<DiscoveredUllcCamera>& cams) {
+    uint32_t n = 0;
+    for (const auto& s : sources) {
+        if (s.online && !is_shadowed_by_ullc_camera(s, cams)) ++n;
+    }
+    return n;
+}
+
 enum class MonitorViewMode {
     Solo = 0,
     Quad2x2 = 1,
@@ -179,6 +198,10 @@ struct AppState {
     uint64_t last_mouse_move_ms = 0;
     uint64_t last_signal_lost_ms = 0;
     uint64_t prev_concealed_frames = 0;
+    uint64_t base_packets_total = 0;
+    uint64_t base_fec_recovered = 0;
+    uint64_t base_frames_concealed = 0;
+    uint64_t base_frames_delivered = 0;
 
     // Interactive forms / popovers
     bool show_manual_modal = false;

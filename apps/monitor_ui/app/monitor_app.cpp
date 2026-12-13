@@ -469,6 +469,8 @@ void MonitorApp::run_lvsp_discovery_worker() {
         uint64_t cur_prof_rev = 1;
         int cur_target_fps = 0;
         int cur_target_kbps = 0;
+        uint16_t cur_audio_port = 5006;
+        std::string cur_pinned_ip;
         {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
             stops.swap(pending_stops_);
@@ -482,6 +484,8 @@ void MonitorApp::run_lvsp_discovery_worker() {
             cur_prof_rev = coord_profile_rev_;
             cur_target_fps = coord_target_fps_;
             cur_target_kbps = coord_target_kbps_;
+            cur_audio_port = coord_audio_port_ ? coord_audio_port_ : 5006u;
+            cur_pinned_ip = coord_pinned_ip_;
         }
         const uint32_t eff_on_air_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : 40000u;
         const uint32_t eff_pvw_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : 15000u;
@@ -521,11 +525,22 @@ void MonitorApp::run_lvsp_discovery_worker() {
                     }
                 }
                 const uint16_t cport = cc.lvsp_port ? cc.lvsp_port : 5029u;
+                bool sent_over_open_lvsp = false;
                 if (lvsp_client && client_ip == cc.ip && (cc.stream_id == 0 || client_sid == cc.stream_id)) {
-                    if (lv_ullc_pc_client_send_camera_ctrl(lvsp_client, &wcmd) != 0) {
-                        (void)lv_ullc_pc_client_send_camera_ctrl_direct(cc.ip.c_str(), cport, &wcmd, 250);
+                    sent_over_open_lvsp = (lv_ullc_pc_client_send_camera_ctrl(lvsp_client, &wcmd) == 0);
+                }
+                if (!sent_over_open_lvsp) {
+                    for (size_t qi = 0; qi < 4; ++qi) {
+                        if (quad_lvsp[qi] && quad_client_ip[qi] == cc.ip &&
+                            (cc.stream_id == 0 || quad_client_sid[qi] == cc.stream_id)) {
+                            if (lv_ullc_pc_client_send_camera_ctrl(quad_lvsp[qi], &wcmd) == 0) {
+                                sent_over_open_lvsp = true;
+                                break;
+                            }
+                        }
                     }
-                } else {
+                }
+                if (!sent_over_open_lvsp) {
                     (void)lv_ullc_pc_client_send_camera_ctrl_direct(cc.ip.c_str(), cport, &wcmd, 250);
                 }
             }
@@ -559,6 +574,26 @@ void MonitorApp::run_lvsp_discovery_worker() {
                     }
                 }
                 cams.push_back(std::move(c));
+            }
+            if (!cur_pinned_ip.empty()) {
+                const bool already_found = std::any_of(cams.begin(), cams.end(), [&](const DiscoveredUllcCamera& ec) {
+                    return ec.ip == cur_pinned_ip;
+                });
+                if (!already_found) {
+                    LV_DiscoveredCamera pinned_raw{};
+                    if (lv_camera_query_ip(cur_pinned_ip.c_str(), 5029, &pinned_raw, 220) == 0 && pinned_raw.ip[0]) {
+                        DiscoveredUllcCamera c;
+                        c.uuid = pinned_raw.uuid[0] ? pinned_raw.uuid : pinned_raw.ip;
+                        c.name = pinned_raw.name[0] ? pinned_raw.name : "LanVid Camera";
+                        c.ip = pinned_raw.ip;
+                        c.lvsp_port = pinned_raw.lvsp_port ? pinned_raw.lvsp_port : 5029;
+                        c.stream_id = pinned_raw.stream_id ? pinned_raw.stream_id : lv_ullc_stream_id_from_uuid(c.uuid.c_str());
+                        c.supports_ullc = (pinned_raw.supports_ullc != 0);
+                        c.tally_state = pinned_raw.tally_state;
+                        c.os = pinned_raw.os;
+                        cams.push_back(std::move(c));
+                    }
+                }
             }
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
             worker_discovered_ = std::move(cams);
@@ -595,7 +630,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.stream_id = cur_sid;
                         std::snprintf(scmd.rx_ipv4, sizeof(scmd.rx_ipv4), "%s", routed_ip);
                         scmd.rx_udp_port = cur_port;
-                        scmd.rx_audio_port = 5006;
+                        scmd.rx_audio_port = cur_audio_port;
                         scmd.rx_intercom_port = 5022;
                         scmd.width = 1920;
                         scmd.height = 1080;
@@ -710,7 +745,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.stream_id = qc.stream_id;
                         std::snprintf(scmd.rx_ipv4, sizeof(scmd.rx_ipv4), "%s", routed_ip);
                         scmd.rx_udp_port = qc.bound_port;
-                        scmd.rx_audio_port = 5006;
+                        scmd.rx_audio_port = cur_audio_port;
                         scmd.rx_intercom_port = 5022;
                         scmd.width = 1920;
                         scmd.height = 1080;
@@ -828,10 +863,17 @@ void MonitorApp::open_quad_tile_solo(int tile_idx, uint64_t now_ms) {
         state_.solo_tile_index = tile_idx;
         state_.selected_ullc_uuid = quad_slots_[size_t(tile_idx)].uuid;
         state_.view_mode = MonitorViewMode::Solo;
+        if (!quad_slots_[size_t(tile_idx)].ip.empty()) {
+            monitor_.select_pinned_ip(quad_slots_[size_t(tile_idx)].ip);  // camera mic audio follows the Solo camera
+        }
         sync_monitor_tally_states();
         state_.show_toast(quad_slots_[size_t(tile_idx)].name, now_ms);
         save_ui_prefs();
         return;
+    }
+    // An empty 2x2 slot stays empty: only fall back to the discovery list when no tile is assigned at all.
+    for (const auto& qs : quad_slots_) {
+        if (qs.engine) return;
     }
 #endif
     if (size_t(tile_idx) < state_.ullc_cameras.size()) {
@@ -848,6 +890,7 @@ void MonitorApp::select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms
         if (quad_slots_[size_t(i)].engine && quad_slots_[size_t(i)].uuid == cam_uuid) {
             state_.solo_tile_index = i;
             state_.view_mode = MonitorViewMode::Solo;
+            if (!quad_slots_[size_t(i)].ip.empty()) monitor_.select_pinned_ip(quad_slots_[size_t(i)].ip);
             sync_monitor_tally_states();
             save_ui_prefs();
             state_.show_toast(quad_slots_[size_t(i)].name + " (" + quad_slots_[size_t(i)].ip + ")", now_ms);
@@ -859,6 +902,7 @@ void MonitorApp::select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms
             state_.view_mode = MonitorViewMode::Solo;
             stop_all_quad_tiles(true);
             start_ullc_for_camera(c);
+            if (!c.ip.empty()) monitor_.select_pinned_ip(c.ip);  // camera mic audio follows the Solo camera
             save_ui_prefs();
             state_.show_toast(c.name + " (" + c.ip + ")", now_ms);
             return;
@@ -1063,7 +1107,6 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
             state_.ullc_active = true;
             state_.ullc_is_primary = ust.is_primary;
             state_.telemetry.bound_video_port = ullc_port_;
-            state_.edit_video_port = int(ullc_port_);
         }
     } else if (!opts.allow_ephemeral_port) {
         // Gate M5.2 Zero-Arg Production Launch: start automatic mDNS/LVSP camera discovery & coordination!
@@ -1158,7 +1201,10 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
         } else if (key == SDLK_0 && !mod_cmd) {
             set_view_mode(MonitorViewMode::Quad2x2, now_ms);
         } else if (key == SDLK_ESCAPE) {
-            if (state_.fullscreen) {
+            // Esc closes the topmost open popup/modal first (handled by ImGui) without exiting Fullscreen or Solo.
+            if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+                // no-op: ImGui consumes Escape to dismiss the popup
+            } else if (state_.fullscreen) {
                 set_fullscreen(false);
             } else if (state_.view_mode == MonitorViewMode::Solo &&
                        (state_.ullc_active || !state_.ullc_cameras.empty())) {
@@ -1169,8 +1215,11 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
             state_.config.audio_muted = next_m ? 1 : 0;
             monitor_.set_audio_mute(next_m);
         } else if (key == SDLK_K) {
-            monitor_.request_keyframe();
-            state_.show_toast(tr(state_.lang, Str::ToastIdrSent), now_ms);
+            // ULLC has no IDR keyframes (continuous intra refresh + clean reference slots): only legacy streams.
+            if (!state_.ullc_active) {
+                monitor_.request_keyframe();
+                state_.show_toast(tr(state_.lang, Str::ToastIdrSent), now_ms);
+            }
         } else if (key == SDLK_S && !mod_cmd) {
             save_snapshot(now_ms);
         } else if (mod_cmd && (key == SDLK_EQUALS || key == SDLK_KP_PLUS)) {
@@ -1319,11 +1368,41 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
     // Refresh sources & telemetry at 4 Hz (250 ms)
     if (now_ms >= state_.last_sample_ms + 250ull || state_.last_sample_ms == 0) {
         state_.last_sample_ms = now_ms;
-        state_.telemetry = monitor_.telemetry();
+        const LvmTelemetry raw_tel = monitor_.telemetry();
+        state_.telemetry = raw_tel;
         state_.sources = monitor_.list_sources();
         if (state_.qr_uri.empty()) state_.qr_uri = monitor_.connection_qr_uri();
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        {
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            coord_audio_port_ = raw_tel.bound_video_port > 0 ? raw_tel.bound_video_port : 5006u;
+            coord_pinned_ip_ = state_.config.pinned_sender_ip;
+        }
+        auto feed_standalone_audio_vu = [&](ullc::UllcD3d11ReceiverEngine* eng, const std::string& cam_ip) {
+            if (!eng || cam_ip.empty()) return;
+            for (const auto& src : state_.sources) {
+                if (src.online && cam_ip == src.sender_ip && src.audio_peak_dbfs > -119.5f) {
+                    const float pk = std::clamp(src.audio_peak_dbfs, -120.0f, 0.0f);
+                    const float rms = (pk > -90.0f) ? std::max(-120.0f, pk - 4.5f) : -120.0f;
+                    eng->notify_audio_levels(pk, rms);
+                    return;
+                }
+            }
+            if (raw_tel.audio_packets > 0 && cam_ip == raw_tel.active_sender_ip) {
+                const float pk = std::clamp(std::max(raw_tel.audio_peak_l_dbfs, raw_tel.audio_peak_r_dbfs), -120.0f, 0.0f);
+                const float rms = (pk > -90.0f) ? std::max(-120.0f, pk - 4.5f) : -120.0f;
+                eng->notify_audio_levels(pk, rms);
+            }
+        };
+        if (ullc_engine_ && ullc_engine_->stats().is_primary) {
+            feed_standalone_audio_vu(ullc_engine_.get(), active_cam_ip_);
+        }
+        for (size_t qi = 0; qi < 4; ++qi) {
+            if (quad_slots_[qi].engine && quad_slots_[qi].engine->stats().is_primary) {
+                feed_standalone_audio_vu(quad_slots_[qi].engine.get(), quad_slots_[qi].ip);
+            }
+        }
         // Gate M9 system-wide auto-diagnostics (iGPU with discrete GPU present, QWAVE stopped)
         state_.diag_igpu_with_dgpu = ullc::UllcD3d11ReceiverEngine::check_gpu_is_integrated_with_discrete(d3d_adapter_luid_);
         state_.diag_qwave_stopped = ullc::UllcD3d11ReceiverEngine::check_qwave_service_stopped();
@@ -1536,6 +1615,12 @@ void MonitorApp::restart_with_config(const LvmConfig& next, uint64_t now_ms) {
 
 void MonitorApp::save_snapshot(uint64_t now_ms) {
     const std::string path = default_snapshot_path();
+#if defined(_WIN32)
+    if (d3d_dev_ && d3d_ctx_ && active_display_video_texture().save_ppm_d3d11(d3d_dev_, d3d_ctx_, path.c_str())) {
+        state_.show_toast(std::string(tr(state_.lang, Str::ToastSnapshotSaved)) + ": " + path, now_ms);
+        return;
+    }
+#endif
     if (monitor_.save_snapshot(path) == LVM_OK) {
         state_.show_toast(std::string(tr(state_.lang, Str::ToastSnapshotSaved)) + ": " + path, now_ms);
     } else {
@@ -1640,6 +1725,7 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
             set_theme(state_.theme == UiThemeMode::Dark ? UiThemeMode::Light : UiThemeMode::Dark);
         };
         tcbs.on_lang_changed = [&](UiLang l) { set_lang(l); };
+        tcbs.on_hud_pin_changed = [&]() { save_ui_prefs(); };
         tcbs.on_save_config = [&]() {
             monitor_.save_config();
             save_ui_prefs();
@@ -1724,6 +1810,23 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         scbs.on_select_ullc_camera = [&](const std::string& cam_uuid) {
             select_ullc_camera(cam_uuid, now_ms);
         };
+        scbs.on_stop_ullc_camera = [&](const std::string& cam_uuid) {
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+            bool in_quad = false;
+            for (int i = 0; i < 4; ++i) {
+                if (quad_slots_[size_t(i)].engine && quad_slots_[size_t(i)].uuid == cam_uuid) {
+                    stop_quad_tile(i, true);
+                    in_quad = true;
+                }
+            }
+            if (!in_quad && state_.selected_ullc_uuid == cam_uuid) {
+                stop_current_ullc(true);
+            }
+#else
+            (void)cam_uuid;
+#endif
+            if (state_.selected_ullc_uuid == cam_uuid) state_.selected_ullc_uuid.clear();
+        };
         scbs.on_clear_selection = [&]() {
             monitor_.clear_selection();
             video_tex_.clear();
@@ -1768,6 +1871,10 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         };
         tcbs.on_reset_counters = [&]() {
             state_.history.reset();
+            state_.base_packets_total = state_.telemetry.packets_total;
+            state_.base_fec_recovered = state_.telemetry.fec_recovered;
+            state_.base_frames_concealed = state_.telemetry.frames_concealed;
+            state_.base_frames_delivered = state_.telemetry.frames_delivered;
             state_.show_toast(tr(state_.lang, Str::ToastCountersReset), now_ms);
         };
         tcbs.on_volume_changed = [&](float v) {

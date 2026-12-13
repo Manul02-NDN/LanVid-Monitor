@@ -13,6 +13,7 @@ struct TopBarCallbacks {
     std::function<void()> on_toggle_fullscreen;
     std::function<void()> on_toggle_theme;
     std::function<void(UiLang)> on_lang_changed;
+    std::function<void()> on_hud_pin_changed;
     std::function<void()> on_save_config;
 };
 

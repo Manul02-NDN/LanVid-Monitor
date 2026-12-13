@@ -197,6 +197,8 @@ private:
     uint64_t coord_profile_rev_ = 1;
     int coord_target_fps_ = 0;
     int coord_target_kbps_ = 0;
+    uint16_t coord_audio_port_ = 5006;
+    std::string coord_pinned_ip_;
 #endif
 #endif
     lvm::Monitor monitor_;

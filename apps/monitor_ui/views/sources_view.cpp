@@ -200,12 +200,15 @@ void draw_ullc_camera_row(const DiscoveredUllcCamera& cam, int row_idx, AppState
     if (fonts.small) ImGui::PopFont();
 
     const float toggle_x = p1.x - 14.0f - 38.0f;
-    bool tog_val = in_solo;
+    bool tog_val = (state.view_mode == MonitorViewMode::Quad2x2) ? in_quad : in_solo;
+    const bool tog_was = tog_val;
     ImGui::SetCursorScreenPos(ImVec2(toggle_x, cy - 10.5f));
     if (studio_toggle("##ullc_src_tog", &tog_val, pal)) {
-        if (tog_val && cbs.on_select_ullc_camera) {
+        if (tog_val && !tog_was && cbs.on_select_ullc_camera) {
             cbs.on_select_ullc_camera(cam.uuid);
             if (cbs.on_switch_to_monitor_tab) cbs.on_switch_to_monitor_tab();
+        } else if (!tog_val && tog_was && cbs.on_stop_ullc_camera) {
+            cbs.on_stop_ullc_camera(cam.uuid);
         }
     }
 
@@ -255,7 +258,7 @@ void render_sources_view(AppState& state, const StudioPalette& pal, const Studio
     if (fonts.title) ImGui::PopFont();
 
     const uint32_t total_online_count =
-        state.telemetry.online_sources_count + uint32_t(state.ullc_cameras.size());
+        count_visible_legacy_sources(state.sources, state.ullc_cameras) + uint32_t(state.ullc_cameras.size());
     char subtitle[160];
     std::snprintf(subtitle, sizeof(subtitle), tr(state.lang, Str::SourcesPageSubtitleFmt),
                   total_online_count,
@@ -321,9 +324,11 @@ void render_sources_view(AppState& state, const StudioPalette& pal, const Studio
         std::snprintf(proto_lbl, sizeof(proto_lbl), "LanVid LVSP v1 · UDP :%u",
                       unsigned(state.telemetry.bound_video_port));
         studio_badge(proto_lbl, pal.accent_blue_bg, pal.accent_blue_text, fonts);
-        ImGui::SameLine();
-        if (studio_secondary_button("##src_card_idr", tr(state.lang, Str::BtnRequestIdr), pal, 24.0f)) {
-            if (cbs.on_request_idr) cbs.on_request_idr();
+        if (!state.ullc_active) {  // ULLC has no IDR keyframes: never show a no-op button
+            ImGui::SameLine();
+            if (studio_secondary_button("##src_card_idr", tr(state.lang, Str::BtnRequestIdr), pal, 24.0f)) {
+                if (cbs.on_request_idr) cbs.on_request_idr();
+            }
         }
 
         ImGui::Dummy(ImVec2(0.0f, 8.0f));
@@ -331,6 +336,7 @@ void render_sources_view(AppState& state, const StudioPalette& pal, const Studio
         std::vector<const LvmSourceInfo*> online_list;
         std::vector<const LvmSourceInfo*> offline_list;
         for (const auto& s : state.sources) {
+            if (is_shadowed_by_ullc_camera(s, state.ullc_cameras)) continue;  // mic-only shadow of a ULLC camera
             if (s.online) online_list.push_back(&s);
             else offline_list.push_back(&s);
         }

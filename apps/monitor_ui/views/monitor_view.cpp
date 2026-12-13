@@ -15,6 +15,10 @@ namespace lvm::ui {
 
 namespace {
 
+// Screen rect of the floating ULLC top bar for the current frame (2x2 tiles ignore clicks inside it).
+bool s_quad_block_active = false;
+ImVec4 s_quad_block_rect(0.0f, 0.0f, 0.0f, 0.0f);
+
 ImVec4 fit_aspect(ImVec2 box_p0, ImVec2 box_p1, int img_w, int img_h) {
     const float bw = std::max(1.0f, box_p1.x - box_p0.x);
     const float bh = std::max(1.0f, box_p1.y - box_p0.y);
@@ -41,6 +45,15 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
 
     dl->AddRectFilled(bp0, bp1, IM_COL32(18, 20, 26, 214), 12.0f);
     dl->AddRect(bp0, bp1, IM_COL32(255, 255, 255, 34), 12.0f);
+
+    // Background hit-blocker: clicks on empty bar space / telemetry text never leak to the video or 2x2 tiles.
+    // AllowOverlap lets the pill buttons submitted below still take hover and clicks.
+    ImGui::SetCursorScreenPos(bp0);
+    ImGui::SetNextItemAllowOverlap();
+    ImGui::InvisibleButton("##ullc_topbar_bg", ImVec2(std::max(1.0f, bp1.x - bp0.x), bar_h));
+
+    const char* u_mbps = (state.lang == UiLang::En) ? "Mbps" : "Мбіт/с";
+    const char* u_ms = (state.lang == UiLang::En) ? "ms" : "мс";
 
     if (fonts.small) ImGui::PushFont(fonts.small);
 
@@ -71,11 +84,11 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
         std::strncat(health_part, " SEV", sizeof(health_part) - std::strlen(health_part) - 1);
     }
     std::snprintf(right_txt, sizeof(right_txt),
-                  "%s%s  •  %.0f fps  •  %.1f Мбіт/с  •  QDel %.1f мс%s  •  %s",
+                  "%s%s  •  %.0f fps  •  %.1f %s  •  QDel %.1f %s%s  •  %s",
                   mode_lbl, port_part,
                   state.telemetry.fps,
-                  state.ullc_bitrate_mbps,
-                  state.ullc_qdel_p99_ms,
+                  state.ullc_bitrate_mbps, u_mbps,
+                  state.ullc_qdel_p99_ms, u_ms,
                   health_part,
                   state.ullc_allow_tearing ? "Tearing-Free ON" : "VSync ON");
     ImVec2 rsz = ImGui::CalcTextSize(right_txt);
@@ -83,9 +96,7 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     const float fs_x = bp1.x - 10.0f - fs_btn_w;
 
     // Rounded "2x2 Grid" / "Solo" toggle button right next to Fullscreen
-    const char* grid_lbl = (state.view_mode == MonitorViewMode::Quad2x2)
-                               ? (state.lang == UiLang::En ? "2x2 Grid" : "Сітка 2x2")
-                               : "2x2 Grid";
+    const char* grid_lbl = (state.lang == UiLang::En) ? "2x2 Grid" : "Сітка 2x2";
     const ImVec2 gsz = ImGui::CalcTextSize(grid_lbl);
     const float grid_btn_w = gsz.x + 20.0f;
     const float grid_x = fs_x - 6.0f - grid_btn_w;
@@ -190,11 +201,49 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     }
     ImGui::PopStyleVar();
 
-    // Rounded Remote Camera Control pill button ("Камера ▾" / "Cam ▾") right next to Profile
+    // Rounded speaker Mute/Unmute pill (ULLC hides the bottom dock, so audio control lives on the top bar)
+    const float mute_btn_w = 30.0f;
+    const float mute_x = prof_x - 6.0f - mute_btn_w;
+    {
+        const bool muted = (state.config.audio_muted != 0);
+        const ImVec2 ma(mute_x, cy - 13.0f);
+        const ImVec2 mb(mute_x + mute_btn_w, cy + 13.0f);
+        ImGui::SetCursorScreenPos(ma);
+        if (ImGui::InvisibleButton("##ullc_mute_btn", ImVec2(mute_btn_w, 26.0f))) {
+            if (cbs.on_mute_changed) cbs.on_mute_changed(!muted);
+        }
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("%s", muted ? (state.lang == UiLang::En ? "Unmute (M)" : "Увімкнути звук (M)")
+                                          : (state.lang == UiLang::En ? "Mute (M)" : "Вимкнути звук (M)"));
+        }
+        dl->AddRectFilled(ma, mb,
+                          muted ? IM_COL32(239, 68, 68, 90)
+                                : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16)),
+                          8.0f);
+        dl->AddRect(ma, mb, muted ? IM_COL32(248, 113, 113, 210) : IM_COL32(255, 255, 255, 42), 8.0f);
+        const ImU32 ic = IM_COL32(236, 242, 250, 240);
+        const float sx = ma.x + 8.0f;
+        dl->AddRectFilled(ImVec2(sx, cy - 3.0f), ImVec2(sx + 4.0f, cy + 3.0f), ic, 1.0f);
+        dl->AddTriangleFilled(ImVec2(sx + 4.0f, cy - 3.0f), ImVec2(sx + 9.0f, cy - 7.0f), ImVec2(sx + 9.0f, cy + 7.0f), ic);
+        dl->AddTriangleFilled(ImVec2(sx + 4.0f, cy - 3.0f), ImVec2(sx + 9.0f, cy + 7.0f), ImVec2(sx + 4.0f, cy + 3.0f), ic);
+        if (muted) {
+            dl->AddLine(ImVec2(sx + 11.0f, cy - 4.0f), ImVec2(sx + 17.0f, cy + 4.0f), ic, 1.6f);
+            dl->AddLine(ImVec2(sx + 17.0f, cy - 4.0f), ImVec2(sx + 11.0f, cy + 4.0f), ic, 1.6f);
+        } else {
+            dl->PathArcTo(ImVec2(sx + 9.0f, cy), 5.0f, -0.9f, 0.9f, 8);
+            dl->PathStroke(ic, 0, 1.4f);
+            dl->PathArcTo(ImVec2(sx + 9.0f, cy), 8.5f, -0.9f, 0.9f, 10);
+            dl->PathStroke(ic, 0, 1.4f);
+        }
+    }
+
+    // Rounded Remote Camera Control pill button ("Камера ▾" / "Cam ▾") right next to Mute
     const char* cam_ctrl_lbl = (state.lang == UiLang::En) ? "Cam ▾" : "Камера ▾";
     const ImVec2 ccsz = ImGui::CalcTextSize(cam_ctrl_lbl);
     const float cam_btn_w = ccsz.x + 18.0f;
-    const float cam_btn_x = prof_x - 6.0f - cam_btn_w;
+    const float cam_btn_x = mute_x - 6.0f - cam_btn_w;
     {
         const ImVec2 ca(cam_btn_x, cy - 13.0f);
         const ImVec2 cb(cam_btn_x + cam_btn_w, cy + 13.0f);
@@ -329,10 +378,10 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
 
     if (cam_btn_x - 12.0f - rsz.x < bp0.x + 190.0f) {
         std::snprintf(right_txt, sizeof(right_txt),
-                      "%s%s  •  %.0f fps  •  %.1f Мбіт/с%s",
+                      "%s%s  •  %.0f fps  •  %.1f %s%s",
                       mode_lbl, port_part,
                       state.telemetry.fps,
-                      state.ullc_bitrate_mbps,
+                      state.ullc_bitrate_mbps, u_mbps,
                       health_part);
         rsz = ImGui::CalcTextSize(right_txt);
     }
@@ -520,12 +569,20 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
         // Cell background
         dl->AddRectFilled(c0, c1, IM_COL32(14, 16, 22, 255), round);
 
-        // Clickable tile hit area (instant jump to Solo on click!)
+        // Clickable tile hit area (instant jump to Solo on click!). AllowOverlap lets the floating top bar
+        // (submitted later) win hover; clicks under the bar or while any popup is open never reach the tile.
         char btn_id[32];
         std::snprintf(btn_id, sizeof(btn_id), "##quad_tile_%d", i);
         ImGui::SetCursorScreenPos(c0);
-        const bool clicked = ImGui::InvisibleButton(btn_id, ImVec2(cell_w, cell_h));
-        const bool hovered = ImGui::IsItemHovered();
+        ImGui::SetNextItemAllowOverlap();
+        const bool clicked_raw = ImGui::InvisibleButton(btn_id, ImVec2(cell_w, cell_h));
+        const ImVec2 mp = ImGui::GetIO().MousePos;
+        const bool under_bar = s_quad_block_active &&
+                               mp.x >= s_quad_block_rect.x && mp.x <= s_quad_block_rect.z &&
+                               mp.y >= s_quad_block_rect.y && mp.y <= s_quad_block_rect.w;
+        const bool blocked = under_bar || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+        const bool clicked = clicked_raw && !blocked;
+        const bool hovered = ImGui::IsItemHovered() && !blocked;
         if (tile.assigned && hovered) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
@@ -881,7 +938,8 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         if (qt && qt->has_frame()) any_quad_frame = true;
     }
     const bool any_live = video_tex.has_frame() || any_quad_frame;
-    const bool mouse_idle_hide = state.ullc_active && any_live && !state.hud_pinned &&
+    const bool any_popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    const bool mouse_idle_hide = state.ullc_active && any_live && !state.hud_pinned && !any_popup_open &&
                                  (now_ms > state.last_mouse_move_ms + 2500ull);
     const bool edge_to_edge = state.fullscreen || mouse_idle_hide;
     const float pad_x = edge_to_edge ? 0.0f : 20.0f;
@@ -906,18 +964,35 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
     // Track hover & double-click for Fullscreen toggle
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const bool vp_hovered = (mouse.x >= vp0.x && mouse.x <= vp1.x && mouse.y >= vp0.y && mouse.y <= vp1.y);
-    if (vp_hovered && ImGui::IsMouseDoubleClicked(0) && !ImGui::IsAnyItemHovered()) {
-        if (cbs.on_toggle_fullscreen) cbs.on_toggle_fullscreen();
-    }
-
     // Render GPU video frame (aspect-preserving, zero-tear) — Solo or 2x2 Quad Multiview!
-    const bool show_video = (state.view_mode == MonitorViewMode::Quad2x2)
+    // A persisted 2x2 view never blacks out a legacy (non-ULLC) LVSP stream.
+    const bool quad_mode = (state.view_mode == MonitorViewMode::Quad2x2) &&
+                           (state.ullc_active || !state.ullc_cameras.empty() || !video_tex.has_frame());
+    const bool show_video = quad_mode
                                 ? true
                                 : (video_tex.has_frame() &&
                                    (state.telemetry.state == LVM_STATE_STREAMING ||
                                     state.telemetry.state == LVM_STATE_SIGNAL_LOST ||
                                     state.telemetry.state == LVM_STATE_SWITCHING));
-    if (state.view_mode == MonitorViewMode::Quad2x2) {
+
+    // Floating top bar visibility is decided up front so the 2x2 tiles can ignore clicks underneath it.
+    const bool recent_mouse = (now_ms <= state.last_mouse_move_ms + 2500ull);
+    const bool ullc_bar_mode = state.ullc_active || !state.ullc_cameras.empty() || quad_mode;
+    const bool topbar_visible = ullc_bar_mode &&
+                                (state.hud_pinned || any_popup_open || recent_mouse || !show_video);
+    s_quad_block_active = topbar_visible;
+    s_quad_block_rect = ImVec4(vp0.x + 14.0f, vp0.y + 14.0f, vp1.x - 14.0f, vp0.y + 52.0f);
+    const bool topbar_hovered = topbar_visible &&
+                                mouse.x >= s_quad_block_rect.x && mouse.x <= s_quad_block_rect.z &&
+                                mouse.y >= s_quad_block_rect.y && mouse.y <= s_quad_block_rect.w;
+
+    // Double-click toggles Fullscreen only on the bare video surface (never through popups or the top bar).
+    if (vp_hovered && ImGui::IsWindowHovered() && !any_popup_open && !topbar_hovered &&
+        ImGui::IsMouseDoubleClicked(0) && !ImGui::IsAnyItemHovered() && !quad_mode) {
+        if (cbs.on_toggle_fullscreen) cbs.on_toggle_fullscreen();
+    }
+
+    if (quad_mode) {
         render_quad_multiview(state, quad_textures, vp0, vp1, pal, fonts, cbs);
     } else if (show_video) {
         const ImVec4 r = fit_aspect(ImVec2(vp0.x + 2.0f, vp0.y + 2.0f),
@@ -935,7 +1010,7 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
     }
 
     // Gate M5.2 Section 4.3: Thin Tally border glow in Solo mode (Red = Program ON AIR, Green = Preview)
-    if (state.view_mode == MonitorViewMode::Solo && state.ullc_active && show_video) {
+    if (!quad_mode && state.ullc_active && show_video) {
         if (state.ullc_tally_state == 2) {
             dl->AddRect(ImVec2(vp0.x + 1.0f, vp0.y + 1.0f), ImVec2(vp1.x - 1.0f, vp1.y - 1.0f),
                         IM_COL32(239, 68, 68, 235), vp_round, 0, 2.5f);
@@ -948,11 +1023,10 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
     // Gate M9: Auto-diagnostics banners (UDP Firewall/AP Isolation, iGPU with dGPU, QWAVE stopped)
     render_diagnostics_banners(state, vp0, vp1, fonts);
 
-    // Show rounded semi-transparent top bar (auto-hides after 2.5 s mouse idle when streaming!)
-    const bool recent_mouse = (now_ms <= state.last_mouse_move_ms + 2500ull);
-    const bool popup_open = ImGui::IsPopupOpen("##hud_src_popup") || ImGui::IsPopupOpen("##ullc_profile_popup");
-    if (state.ullc_active || !state.ullc_cameras.empty() || state.view_mode == MonitorViewMode::Quad2x2) {
-        if (state.hud_pinned || popup_open || recent_mouse || !show_video) {
+    // Show rounded semi-transparent top bar (auto-hides after 2.5 s mouse idle, never while a popup is open)
+    const bool popup_open = any_popup_open;
+    if (ullc_bar_mode) {
+        if (topbar_visible) {
             render_ullc_floating_top_bar(state, vp0, vp1, pal, fonts, cbs);
         }
     } else {

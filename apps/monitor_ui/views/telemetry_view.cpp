@@ -73,9 +73,11 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
         ImVec2(sec_p.x + content_w - (pill_w + 8.0f + idr_w + 8.0f + rst_w), sec_p.y - 3.0f));
     studio_badge(proto_pill, pal.accent_blue_bg, pal.accent_blue_text, fonts);
     ImGui::SameLine(0.0f, 8.0f);
+    if (state.ullc_active) ImGui::BeginDisabled();  // ULLC: no IDR keyframes
     if (studio_secondary_button("##tel_idr", idr_lbl, pal, 26.0f, idr_w)) {
         if (cbs.on_request_idr) cbs.on_request_idr();
     }
+    if (state.ullc_active) ImGui::EndDisabled();
     ImGui::SameLine(0.0f, 8.0f);
     if (studio_secondary_button("##tel_rst", rst_lbl, pal, 26.0f, rst_w)) {
         if (cbs.on_reset_counters) cbs.on_reset_counters();
@@ -88,12 +90,25 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
     const float kpi_w = (content_w - kpi_gap * 3.0f) * 0.25f;
     const float kpi_h = 114.0f;
 
+    const uint64_t disp_pkts = (tel.packets_total >= state.base_packets_total)
+                                   ? (tel.packets_total - state.base_packets_total)
+                                   : tel.packets_total;
+    const uint64_t disp_fec = (tel.fec_recovered >= state.base_fec_recovered)
+                                  ? (tel.fec_recovered - state.base_fec_recovered)
+                                  : tel.fec_recovered;
+    const uint64_t disp_conc = (tel.frames_concealed >= state.base_frames_concealed)
+                                   ? (tel.frames_concealed - state.base_frames_concealed)
+                                   : tel.frames_concealed;
+    const uint64_t disp_frames = (tel.frames_delivered >= state.base_frames_delivered)
+                                     ? (tel.frames_delivered - state.base_frames_delivered)
+                                     : tel.frames_delivered;
+
     char v_mbps[32], b_pps[32], sub_mbps[96];
     std::snprintf(v_mbps, sizeof(v_mbps), "%.1f", tel.bitrate_mbps);
-    if (tel.packets_total > 0) {
-        std::snprintf(b_pps, sizeof(b_pps), "%llu pkt", static_cast<unsigned long long>(tel.packets_total));
-    } else if (tel.frames_delivered > 0) {
-        std::snprintf(b_pps, sizeof(b_pps), "%llu fr", static_cast<unsigned long long>(tel.frames_delivered));
+    if (disp_pkts > 0) {
+        std::snprintf(b_pps, sizeof(b_pps), "%llu pkt", static_cast<unsigned long long>(disp_pkts));
+    } else if (disp_frames > 0) {
+        std::snprintf(b_pps, sizeof(b_pps), "%llu fr", static_cast<unsigned long long>(disp_frames));
     } else {
         std::snprintf(b_pps, sizeof(b_pps), "0 pkt");
     }
@@ -116,27 +131,28 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
                   tel.latency_p50_ms, eff_buf_ms, unsigned(tel.playout_queued_frames));
     bool kpi_mode_clicked = false;
     studio_kpi_card("##kpi_latency", kpi_w, kpi_h, tr(state.lang, Str::KpiLatencyBuffer),
-                    tel.playout_fixed_mode ? tr(state.lang, Str::BadgeFixed) : tr(state.lang, Str::BadgeAuto),
+                    state.ullc_active ? "Zero-Buf"
+                                      : (tel.playout_fixed_mode ? tr(state.lang, Str::BadgeFixed) : tr(state.lang, Str::BadgeAuto)),
                     v_lat, tr(state.lang, Str::UnitMs), sub_lat,
                     std::clamp(float(total_lat_ms / 250.0), 0.08f, 1.0f), pal.accent_purple, pal, fonts,
-                    true, &kpi_mode_clicked, tel.playout_fixed_mode != 0);
-    if (kpi_mode_clicked && cbs.on_playout_changed) {
+                    !state.ullc_active, &kpi_mode_clicked, tel.playout_fixed_mode != 0);
+    if (!state.ullc_active && kpi_mode_clicked && cbs.on_playout_changed) {
         cbs.on_playout_changed(state.config.playout_delay_ms, state.config.playout_fixed_mode == 0);
     }
 
     ImGui::SameLine(0.0f, kpi_gap);
     char v_loss[32], b_fec[32], sub_loss[96];
     std::snprintf(v_loss, sizeof(v_loss), "%.2f", tel.packet_loss_pct);
-    if (tel.packets_total > 0) {
-        std::snprintf(b_fec, sizeof(b_fec), "%llu/%llu", static_cast<unsigned long long>(tel.fec_recovered),
-                      static_cast<unsigned long long>(tel.packets_total));
+    if (disp_pkts > 0) {
+        std::snprintf(b_fec, sizeof(b_fec), "%llu/%llu", static_cast<unsigned long long>(disp_fec),
+                      static_cast<unsigned long long>(disp_pkts));
     } else {
-        std::snprintf(b_fec, sizeof(b_fec), "FEC %llu", static_cast<unsigned long long>(tel.fec_recovered));
+        std::snprintf(b_fec, sizeof(b_fec), "FEC %llu", static_cast<unsigned long long>(disp_fec));
     }
     std::snprintf(sub_loss, sizeof(sub_loss), "%s: %llu · FEC: %llu",
                   tr(state.lang, Str::ChipConcealed),
-                  static_cast<unsigned long long>(tel.frames_concealed),
-                  static_cast<unsigned long long>(tel.fec_recovered));
+                  static_cast<unsigned long long>(disp_conc),
+                  static_cast<unsigned long long>(disp_fec));
     const ImVec4 loss_col = (tel.packet_loss_pct < 0.5) ? pal.accent_green
                                                         : ((tel.packet_loss_pct < 3.0) ? pal.accent_amber : pal.accent_red);
     studio_kpi_card("##kpi_loss", kpi_w, kpi_h, tr(state.lang, Str::KpiLossFec), b_fec,
@@ -150,7 +166,7 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
     else std::snprintf(b_res, sizeof(b_res), "LanVid");
     const uint64_t up_s = tel.signal_uptime_ms / 1000ull;
     std::snprintf(sub_fps, sizeof(sub_fps), "%llu fr · %02llu:%02llu",
-                  static_cast<unsigned long long>(tel.frames_delivered),
+                  static_cast<unsigned long long>(disp_frames),
                   static_cast<unsigned long long>(up_s / 60ull),
                   static_cast<unsigned long long>(up_s % 60ull));
     studio_kpi_card("##kpi_fps", kpi_w, kpi_h, tr(state.lang, Str::KpiFrameRate), b_res,
@@ -245,6 +261,16 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
 
     if (begin_studio_card("##card_quality_latency", ImVec2(col_w, 0.0f), pal, 18.0f, 14.0f, true)) {
         const float iw = ImGui::GetContentRegionAvail().x;
+        if (state.ullc_active) {
+            if (fonts.small) ImGui::PushFont(fonts.small);
+            ImGui::TextColored(pal.text_muted, "%s",
+                               state.lang == UiLang::Uk
+                                   ? "Активний прямий D3D11 Zero-Copy потік ULLC v12.2 (BGRA8 без буфера playout)"
+                                   : "Direct D3D11 Zero-Copy ULLC v12.2 active (BGRA8, zero playout buffer)");
+            if (fonts.small) ImGui::PopFont();
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            ImGui::BeginDisabled();
+        }
 
         // 1. Pixel format
         draw_setting_row_header(tr(state.lang, Str::LabelPixelFormat),
@@ -347,6 +373,7 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
                 if (cbs.on_playout_changed) cbs.on_playout_changed(presets[i].ms, true);
             }
         }
+        if (state.ullc_active) ImGui::EndDisabled();
     }
     end_studio_card();
     ImGui::EndGroup();

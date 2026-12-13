@@ -57,7 +57,7 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
     };
 
     const uint32_t total_online_sources =
-        state.telemetry.online_sources_count + uint32_t(state.ullc_cameras.size());
+        count_visible_legacy_sources(state.sources, state.ullc_cameras) + uint32_t(state.ullc_cameras.size());
 
     const float tab_h = 34.0f;
     const float inner_pad = 3.0f;
@@ -175,6 +175,7 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
         }
         if (ImGui::MenuItem(tr(state.lang, Str::MenuPinHud), nullptr, state.hud_pinned)) {
             state.hud_pinned = !state.hud_pinned;
+            if (cbs.on_hud_pin_changed) cbs.on_hud_pin_changed();
         }
         if (ImGui::MenuItem(tr(state.lang, Str::MenuResetScale))) {
             if (cbs.on_scale_changed) cbs.on_scale_changed(1.0f);

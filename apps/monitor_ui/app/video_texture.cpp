@@ -1,6 +1,8 @@
 #include "app/video_texture.hpp"
 
+#include <cstdio>
 #include <cstring>
+#include <vector>
 
 #if defined(_WIN32)
 #include <d3d11.h>
@@ -124,6 +126,78 @@ bool VideoTexture::update_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm
     last_seq_ = v.frame_seq;
     has_frame_ = true;
     return true;
+}
+
+bool VideoTexture::save_ppm_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, const char* path) const {
+    if (!dev || !ctx || !path || !*path || !has_frame_) return false;
+    ID3D11Texture2D* src_tex = nullptr;
+    if (active_kmt_handle_ != 0) {
+        for (int i = 0; i < kKmtCacheSlots; ++i) {
+            if (opened_kmt_handle_[i] == active_kmt_handle_ && shared_tex_[i] != nullptr) {
+                src_tex = shared_tex_[i];
+                break;
+            }
+        }
+    } else if (active_srv_ == dyn_srv_) {
+        src_tex = dyn_tex_;
+    }
+    if (!src_tex) return false;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    src_tex->GetDesc(&desc);
+    if (desc.Width == 0 || desc.Height == 0) return false;
+
+    D3D11_TEXTURE2D_DESC st{};
+    st.Width = desc.Width;
+    st.Height = desc.Height;
+    st.MipLevels = 1;
+    st.ArraySize = 1;
+    st.Format = desc.Format;
+    st.SampleDesc.Count = 1;
+    st.Usage = D3D11_USAGE_STAGING;
+    st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(dev->CreateTexture2D(&st, nullptr, &staging)) || !staging) return false;
+    ctx->CopyResource(staging, src_tex);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+        staging->Release();
+        return false;
+    }
+
+    FILE* fp = std::fopen(path, "wb");
+    if (!fp) {
+        ctx->Unmap(staging, 0);
+        staging->Release();
+        return false;
+    }
+
+    std::fprintf(fp, "P6\n%u %u\n255\n", unsigned(desc.Width), unsigned(desc.Height));
+    const bool is_rgba = (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
+    std::vector<uint8_t> row_rgb(size_t(desc.Width) * 3u);
+    const auto* base = static_cast<const uint8_t*>(mapped.pData);
+    bool ok = true;
+    for (UINT y = 0; y < desc.Height; ++y) {
+        const uint8_t* srow = base + size_t(y) * size_t(mapped.RowPitch);
+        for (UINT x = 0; x < desc.Width; ++x) {
+            const uint8_t c0 = srow[x * 4u + 0u];
+            const uint8_t c1 = srow[x * 4u + 1u];
+            const uint8_t c2 = srow[x * 4u + 2u];
+            row_rgb[x * 3u + 0u] = is_rgba ? c0 : c2;
+            row_rgb[x * 3u + 1u] = c1;
+            row_rgb[x * 3u + 2u] = is_rgba ? c2 : c0;
+        }
+        if (std::fwrite(row_rgb.data(), 1, row_rgb.size(), fp) != row_rgb.size()) {
+            ok = false;
+            break;
+        }
+    }
+    std::fclose(fp);
+    ctx->Unmap(staging, 0);
+    staging->Release();
+    return ok;
 }
 
 #if defined(LVM_HAS_ULLC_D3D11)

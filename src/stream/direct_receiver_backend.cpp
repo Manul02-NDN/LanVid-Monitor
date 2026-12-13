@@ -288,8 +288,10 @@ void DirectReceiverBackend::clear_selection() {
 }
 
 LvmErrorCode DirectReceiverBackend::request_keyframe() {
-    // LvReceiverHandle automatically emits PLI on packet loss / mid-GOP entry.
-    return running_.load(std::memory_order_acquire) ? LVM_OK : LVM_ERR_NOT_RUNNING;
+    if (!running_.load(std::memory_order_acquire)) return LVM_ERR_NOT_RUNNING;
+    std::lock_guard<std::mutex> lk(handle_mu_);
+    if (rx_) lv_receiver_request_keyframe(rx_);
+    return LVM_OK;
 }
 
 LvmErrorCode DirectReceiverBackend::set_playout_delay(uint32_t delay_ms, bool fixed_mode) {
