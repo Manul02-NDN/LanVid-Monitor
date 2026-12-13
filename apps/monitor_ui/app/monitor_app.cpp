@@ -856,6 +856,10 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
     LvmConfig cfg = lvm::Monitor::default_config();
     if (!disable_config_io_) {
         lvm_load_config(nullptr, &cfg);
+        if (cfg.video_port == 0) {
+            // Heal legacy config.json that previously persisted ephemeral fallback port 0
+            cfg.video_port = (cfg.mode == LVM_MODE_DIRECT_RECEIVER) ? 5000 : 5006;
+        }
     } else {
         std::snprintf(cfg.config_path, sizeof(cfg.config_path), "none");
     }
@@ -874,9 +878,12 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
 
     const int rc = monitor_.start(cfg);
     if (rc != LVM_OK) {
-        cfg.allow_ephemeral_port = 1;
-        cfg.video_port = 0;
-        monitor_.start(cfg);
+        // Port 5006 is temporarily occupied (e.g. OBS Studio is running): bind an ephemeral LVSP port
+        // for this session WITHOUT overwriting the persisted `cfg.video_port` in `state_.config`!
+        LvmConfig fallback_cfg = cfg;
+        fallback_cfg.allow_ephemeral_port = 1;
+        fallback_cfg.video_port = 0;
+        monitor_.start(fallback_cfg);
     }
 
     state_.config = cfg;
@@ -1560,6 +1567,9 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
                 video_tex_.clear();
                 state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
             }
+        };
+        scbs.on_select_ullc_camera = [&](const std::string& cam_uuid) {
+            select_ullc_camera(cam_uuid, now_ms);
         };
         scbs.on_clear_selection = [&]() {
             monitor_.clear_selection();

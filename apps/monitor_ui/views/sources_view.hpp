@@ -10,6 +10,7 @@ namespace lvm::ui {
 
 struct SourcesViewCallbacks {
     std::function<void(const std::string&)> on_select_source;
+    std::function<void(const std::string&)> on_select_ullc_camera;
     std::function<void()> on_clear_selection;
     std::function<void(const std::string&)> on_pin_ip;
     std::function<void()> on_request_idr;

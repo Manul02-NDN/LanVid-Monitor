@@ -120,6 +120,119 @@ void draw_source_row(const LvmSourceInfo& s, int row_idx, AppState& state,
     ImGui::PopID();
 }
 
+void draw_ullc_camera_row(const DiscoveredUllcCamera& cam, int row_idx, AppState& state,
+                          const StudioPalette& pal, const StudioFonts& fonts,
+                          const SourcesViewCallbacks& cbs) {
+    ImGui::PushID(500 + row_idx);
+    const float row_w = ImGui::GetContentRegionAvail().x;
+    const float row_h = 62.0f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + row_w, p0.y + row_h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    const QuadTileState* match_tile = nullptr;
+    for (const auto& qt : state.quad_tiles) {
+        if (qt.assigned && (qt.uuid == cam.uuid || (qt.stream_id != 0 && qt.stream_id == cam.stream_id))) {
+            match_tile = &qt;
+            break;
+        }
+    }
+    const bool in_solo = (state.view_mode == MonitorViewMode::Solo) &&
+                         ((!state.selected_ullc_uuid.empty() && state.selected_ullc_uuid == cam.uuid) ||
+                          (state.active_ullc_stream_id != 0 && state.active_ullc_stream_id == cam.stream_id));
+    const bool in_quad = (state.view_mode == MonitorViewMode::Quad2x2) && (match_tile != nullptr);
+    const bool selected = in_solo || in_quad;
+
+    if (selected) {
+        dl->AddRectFilled(p0, p1, with_alpha(pal.accent_blue_bg, pal.is_dark ? 0.35f : 0.45f), 10.0f);
+        dl->AddRect(p0, p1, with_alpha(pal.accent_blue, 0.55f), 10.0f);
+    }
+
+    const float cy = p0.y + row_h * 0.5f;
+    const ImVec2 ic0(p0.x + 12.0f, cy - 16.0f);
+    const ImVec2 ic1(ic0.x + 32.0f, ic0.y + 32.0f);
+    dl->AddRectFilled(ic0, ic1, to_u32(selected ? pal.accent_blue_bg : pal.bg_pill_track), 8.0f);
+    draw_icon_camera(dl, ImVec2((ic0.x + ic1.x) * 0.5f, cy), 14.0f,
+                     to_u32(selected ? pal.accent_blue_text : pal.text_secondary));
+
+    const float tx = ic1.x + 12.0f;
+    const char* title = cam.name.empty() ? "LanVid Camera" : cam.name.c_str();
+    dl->AddText(ImVec2(tx, p0.y + 11.0f), to_u32(pal.text_primary), title);
+    float bx = tx + ImGui::CalcTextSize(title).x + 8.0f;
+
+    if (selected) {
+        ImGui::SetCursorScreenPos(ImVec2(bx, p0.y + 10.0f));
+        studio_badge(in_quad ? "2\xC3\x97" "2 GRID" : tr(state.lang, Str::BadgeOnMonitor),
+                     pal.accent_blue_bg, pal.accent_blue_text, fonts);
+        bx += ImGui::GetItemRectSize().x + 6.0f;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(bx, p0.y + 10.0f));
+    studio_badge("ULLC-HE", pal.accent_green_bg, pal.accent_green_text, fonts);
+    bx += ImGui::GetItemRectSize().x + 6.0f;
+
+    const uint8_t bat_pct = match_tile ? match_tile->battery_pct
+                                       : (in_solo ? state.ullc_battery_pct : uint8_t(255));
+    if (bat_pct <= 100u) {
+        char bat[24];
+        std::snprintf(bat, sizeof(bat), "%u%%", unsigned(bat_pct));
+        ImGui::SetCursorScreenPos(ImVec2(bx, p0.y + 10.0f));
+        studio_badge(bat, pal.accent_amber_bg, pal.accent_amber, fonts);
+    }
+
+    if (fonts.small) ImGui::PushFont(fonts.small);
+    dl->AddCircleFilled(ImVec2(tx + 3.5f, p0.y + 41.0f), 3.2f, to_u32(pal.accent_green), 10);
+
+    char sub[192];
+    if (match_tile && match_tile->width > 0 && match_tile->height > 0) {
+        std::snprintf(sub, sizeof(sub), "%s · %s:%u · %dx%d · %.1f %s · %.1f %s",
+                      tr(state.lang, Str::BadgeOnline), cam.ip.c_str(),
+                      unsigned(cam.lvsp_port ? cam.lvsp_port : 5029),
+                      match_tile->width, match_tile->height, match_tile->fps,
+                      tr(state.lang, Str::UnitFps), match_tile->bitrate_mbps,
+                      tr(state.lang, Str::UnitMbps));
+    } else {
+        std::snprintf(sub, sizeof(sub), "%s · %s:%u · SID #%u",
+                      tr(state.lang, Str::BadgeOnline), cam.ip.c_str(),
+                      unsigned(cam.lvsp_port ? cam.lvsp_port : 5029),
+                      unsigned(cam.stream_id));
+    }
+    dl->AddText(ImVec2(tx + 12.0f, p0.y + 34.5f), to_u32(pal.text_muted), sub);
+    if (fonts.small) ImGui::PopFont();
+
+    const float toggle_x = p1.x - 14.0f - 38.0f;
+    bool tog_val = in_solo;
+    ImGui::SetCursorScreenPos(ImVec2(toggle_x, cy - 10.5f));
+    if (studio_toggle("##ullc_src_tog", &tog_val, pal)) {
+        if (tog_val && cbs.on_select_ullc_camera) {
+            cbs.on_select_ullc_camera(cam.uuid);
+            if (cbs.on_switch_to_monitor_tab) cbs.on_switch_to_monitor_tab();
+        }
+    }
+
+    const char* act_lbl = in_solo ? tr(state.lang, Str::BtnShowingAction)
+                                  : tr(state.lang, Str::BtnShowAction);
+    char act_txt[64];
+    std::snprintf(act_txt, sizeof(act_txt), "%s \xE2\x86\x92", act_lbl);
+    const ImVec2 asz = ImGui::CalcTextSize(act_txt);
+    const float ax = toggle_x - asz.x - 18.0f;
+    ImGui::SetCursorScreenPos(ImVec2(ax - 6.0f, cy - 13.0f));
+    if (ImGui::InvisibleButton("##ullc_src_show", ImVec2(asz.x + 12.0f, 26.0f))) {
+        if (cbs.on_select_ullc_camera) cbs.on_select_ullc_camera(cam.uuid);
+        if (cbs.on_switch_to_monitor_tab) cbs.on_switch_to_monitor_tab();
+    }
+    const bool act_hov = ImGui::IsItemHovered();
+    if (act_hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    dl->AddText(ImVec2(ax, cy - asz.y * 0.5f),
+                to_u32(act_hov || selected ? pal.text_primary : pal.text_secondary), act_txt);
+
+    dl->AddLine(ImVec2(p0.x + 12.0f, p1.y - 1.0f), ImVec2(p1.x - 12.0f, p1.y - 1.0f),
+                to_u32(pal.border_subtle), 1.0f);
+
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
+    ImGui::Dummy(ImVec2(row_w, 2.0f));
+    ImGui::PopID();
+}
+
 }  // namespace
 
 void render_sources_view(AppState& state, const StudioPalette& pal, const StudioFonts& fonts,
@@ -141,13 +254,15 @@ void render_sources_view(AppState& state, const StudioPalette& pal, const Studio
     ImGui::TextColored(pal.text_primary, "%s", tr(state.lang, Str::SourcesPageTitle));
     if (fonts.title) ImGui::PopFont();
 
+    const uint32_t total_online_count =
+        state.telemetry.online_sources_count + uint32_t(state.ullc_cameras.size());
     char subtitle[160];
     std::snprintf(subtitle, sizeof(subtitle), tr(state.lang, Str::SourcesPageSubtitleFmt),
-                  state.telemetry.online_sources_count,
+                  total_online_count,
                   state.config.mode == LVM_MODE_DIRECT_RECEIVER
                       ? tr(state.lang, Str::OptModeDirect)
                       : tr(state.lang, Str::OptModeDemux),
-                  unsigned(state.telemetry.bound_video_port));
+                  unsigned(state.ullc_bound_port ? state.ullc_bound_port : state.telemetry.bound_video_port));
     ImGui::TextColored(pal.text_muted, "%s", subtitle);
 
     // Right action buttons aligned to header
@@ -220,18 +335,30 @@ void render_sources_view(AppState& state, const StudioPalette& pal, const Studio
             else offline_list.push_back(&s);
         }
 
-        if (online_list.empty() && offline_list.empty()) {
+        if (state.ullc_cameras.empty() && online_list.empty() && offline_list.empty()) {
             ImGui::Dummy(ImVec2(0.0f, 18.0f));
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + left_w - 40.0f);
             ImGui::TextColored(pal.text_muted, "%s", tr(state.lang, Str::EmptySourcesHint));
             ImGui::PopTextWrapPos();
             ImGui::Dummy(ImVec2(0.0f, 22.0f));
         } else {
-            if (!online_list.empty()) {
+            if (!state.ullc_cameras.empty()) {
                 if (fonts.small) ImGui::PushFont(fonts.small);
                 ImGui::TextColored(pal.text_muted, "%s", tr(state.lang, Str::GroupActiveStreams));
                 if (fonts.small) ImGui::PopFont();
                 ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                int uidx = 0;
+                for (const auto& ucam : state.ullc_cameras) {
+                    draw_ullc_camera_row(ucam, uidx++, state, pal, fonts, cbs);
+                }
+            }
+            if (!online_list.empty()) {
+                if (state.ullc_cameras.empty()) {
+                    if (fonts.small) ImGui::PushFont(fonts.small);
+                    ImGui::TextColored(pal.text_muted, "%s", tr(state.lang, Str::GroupActiveStreams));
+                    if (fonts.small) ImGui::PopFont();
+                    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                }
                 int idx = 0;
                 for (const LvmSourceInfo* sp : online_list) {
                     draw_source_row(*sp, idx++, state, pal, fonts, cbs);

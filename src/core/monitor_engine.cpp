@@ -358,6 +358,9 @@ LvmErrorCode MonitorEngine::save_config(const std::string& path_override) const 
         std::lock_guard<std::mutex> lk(api_mu_);
         snap = cfg_;
     }
+    if (snap.video_port == 0) {
+        snap.video_port = (snap.mode == LVM_MODE_DIRECT_RECEIVER) ? 5000 : 5006;
+    }
     const std::string sel = registry_.selected_id();
     if (!sel.empty()) {
         detail::copy_cstr(snap.preferred_source_id, sel);

@@ -56,6 +56,9 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
         {ActiveTab::Telemetry, tr(state.lang, Str::TabTelemetry)},
     };
 
+    const uint32_t total_online_sources =
+        state.telemetry.online_sources_count + uint32_t(state.ullc_cameras.size());
+
     const float tab_h = 34.0f;
     const float inner_pad = 3.0f;
     const float icon_w = 16.0f;
@@ -64,7 +67,7 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
     for (int i = 0; i < 3; ++i) {
         const ImVec2 tsz = ImGui::CalcTextSize(tabs[i].label);
         tab_widths[i] = tsz.x + icon_w + 30.0f;
-        if (i == 1 && state.telemetry.online_sources_count > 0) {
+        if (i == 1 && total_online_sources > 0) {
             tab_widths[i] += 20.0f;
         }
         pill_w += tab_widths[i];
@@ -103,7 +106,7 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
         const ImU32 fg = to_u32(active ? pal.text_primary : pal.text_secondary);
         const ImVec2 tsz = ImGui::CalcTextSize(tabs[i].label);
         const float content_w = icon_w + 7.0f + tsz.x +
-                                ((i == 1 && state.telemetry.online_sources_count > 0) ? 20.0f : 0.0f);
+                                ((i == 1 && total_online_sources > 0) ? 20.0f : 0.0f);
         const float cx0 = a.x + (tw - content_w) * 0.5f;
         const float tcy = (a.y + b.y) * 0.5f;
         const ImVec2 ic(cx0 + icon_w * 0.5f, tcy);
@@ -113,9 +116,9 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
 
         dl->AddText(ImVec2(cx0 + icon_w + 7.0f, tcy - tsz.y * 0.5f), fg, tabs[i].label);
 
-        if (i == 1 && state.telemetry.online_sources_count > 0) {
+        if (i == 1 && total_online_sources > 0) {
             char cnt[12];
-            std::snprintf(cnt, sizeof(cnt), "%u", state.telemetry.online_sources_count);
+            std::snprintf(cnt, sizeof(cnt), "%u", total_online_sources);
             if (fonts.small) ImGui::PushFont(fonts.small);
             const ImVec2 csz = ImGui::CalcTextSize(cnt);
             const float bx = cx0 + icon_w + 7.0f + tsz.x + 6.0f;
