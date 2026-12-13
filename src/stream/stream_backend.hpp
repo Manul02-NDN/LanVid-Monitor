@@ -74,6 +74,14 @@ public:
     virtual int pop_audio_pcm16(int16_t* stereo_out, int num_frames) = 0;
     virtual bool supports_pcm_audio_pull() const = 0;
 
+    // Optional 9-stream Multiview parallel decode extensions
+    virtual void set_multiview_enabled(bool /*enabled*/) {}
+    virtual int acquire_source_frame(const std::string& /*source_id*/, uint64_t /*min_seq*/,
+                                     LvmFrameView& /*out_view*/, LvmFrameLease& /*out_lease*/) {
+        return 0;
+    }
+    virtual void release_source_frame(const std::string& /*source_id*/, LvmFrameLease /*lease*/) {}
+
     virtual BackendTelemetry collect_telemetry() const = 0;
 };
 

@@ -63,6 +63,58 @@ private:
     bool active_ = false;
 };
 
+class SourceFrameGuard {
+public:
+    SourceFrameGuard() = default;
+    SourceFrameGuard(LvmMonitorHandle* h, std::string sid, const LvmFrameView& view, LvmFrameLease lease)
+        : handle_(h), sid_(std::move(sid)), view_(view), lease_(lease), active_(true) {}
+    ~SourceFrameGuard() { release(); }
+
+    SourceFrameGuard(const SourceFrameGuard&) = delete;
+    SourceFrameGuard& operator=(const SourceFrameGuard&) = delete;
+
+    SourceFrameGuard(SourceFrameGuard&& other) noexcept
+        : handle_(other.handle_), sid_(std::move(other.sid_)), view_(other.view_),
+          lease_(other.lease_), active_(other.active_) {
+        other.active_ = false;
+        other.handle_ = nullptr;
+        other.lease_  = 0;
+    }
+    SourceFrameGuard& operator=(SourceFrameGuard&& other) noexcept {
+        if (this != &other) {
+            release();
+            handle_       = other.handle_;
+            sid_          = std::move(other.sid_);
+            view_         = other.view_;
+            lease_        = other.lease_;
+            active_       = other.active_;
+            other.active_ = false;
+            other.handle_ = nullptr;
+            other.lease_  = 0;
+        }
+        return *this;
+    }
+
+    explicit operator bool() const noexcept { return active_; }
+    const LvmFrameView& view() const noexcept { return view_; }
+
+    void release() noexcept {
+        if (active_ && handle_) {
+            lvm_release_source_frame(handle_, sid_.c_str(), lease_);
+        }
+        active_ = false;
+        handle_ = nullptr;
+        lease_  = 0;
+    }
+
+private:
+    LvmMonitorHandle* handle_ = nullptr;
+    std::string       sid_;
+    LvmFrameView      view_{};
+    LvmFrameLease     lease_  = 0;
+    bool              active_ = false;
+};
+
 class Monitor {
 public:
     using FrameReadyCallback = std::function<void(uint64_t seq, int32_t w, int32_t h)>;
@@ -158,6 +210,19 @@ public:
         LvmFrameLease lease = 0;
         if (lvm_acquire_latest_frame(handle_, min_seq, &v, &lease) == 1) {
             return FrameGuard(handle_, v, lease);
+        }
+        return {};
+    }
+
+    int set_multiview_enabled(bool enabled) {
+        return lvm_set_multiview_enabled(handle_, enabled ? 1 : 0);
+    }
+
+    SourceFrameGuard acquire_source_frame(const std::string& source_id, uint64_t min_seq = 0) {
+        LvmFrameView v{};
+        LvmFrameLease lease = 0;
+        if (lvm_acquire_source_frame(handle_, source_id.c_str(), min_seq, &v, &lease) == 1) {
+            return SourceFrameGuard(handle_, source_id, v, lease);
         }
         return {};
     }

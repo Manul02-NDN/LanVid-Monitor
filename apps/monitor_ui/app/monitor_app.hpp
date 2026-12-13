@@ -1,6 +1,6 @@
 #pragma once
-// MonitorApp: top-level native UI controller binding lvm::Monitor (+ ULLC v12.2 D3D11 Zero-Copy
-// shared texture ring on Windows) to SDL3 + Dear ImGui views.
+// MonitorApp: top-level native UI controller binding lvm::Monitor (+ 9-stream ULLC v12.2 D3D11
+// Zero-Copy shared texture ring + 9 per-stream DirectShow Virtual Cameras on Windows) to SDL3 + Dear ImGui views.
 
 #include <SDL3/SDL.h>
 #include <array>
@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/app_state.hpp"
+#include "app/vcam_exporter.hpp"
 #include "app/video_texture.hpp"
 #include "lanvid_monitor/monitor_engine.hpp"
 #include "theme/studio_theme.hpp"
@@ -54,13 +55,14 @@ public:
                            bool allow_tearing = false) {
         if (d3d_dev_ != dev) {
             video_tex_.destroy();
-            for (auto& qt : quad_tex_) qt.destroy();
+            for (auto& gt : grid_tex_) gt.destroy();
         }
         d3d_dev_ = dev;
         d3d_ctx_ = ctx;
         d3d_adapter_luid_ = adapter_luid;
         d3d_allow_tearing_ = allow_tearing;
         state_.ullc_allow_tearing = allow_tearing;
+        vcam_mgr_.set_d3d11_context(dev, ctx);
     }
 #endif
     void shutdown();
@@ -73,8 +75,16 @@ public:
     void set_lang(UiLang lang);
     void set_fullscreen(bool fs);
     void set_view_mode(MonitorViewMode mode, uint64_t now_ms);
-    void open_quad_tile_solo(int tile_idx, uint64_t now_ms);
+    void toggle_grid_solo(uint64_t now_ms);
+    void open_grid_tile_solo(int tile_idx, uint64_t now_ms);
     void select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms);
+    void select_lvsp_source_in_pool(const std::string& source_id, uint64_t now_ms);
+    void stop_ullc_camera_by_uuid(const std::string& cam_uuid, uint64_t now_ms);
+    void assign_camera_to_slot(const std::string& cam_key, int target_slot, uint64_t now_ms);
+    void toggle_slot_vcam(int slot_idx, uint64_t now_ms);
+    void set_camera_vcam(const std::string& cam_key, bool enabled, uint64_t now_ms);
+    int find_slot_for_camera_key(const std::string& cam_key) const noexcept;
+
     void set_ullc_stream_profile(int target_fps, int target_kbps, uint64_t now_ms);
     void send_ullc_camera_ctrl(const RemoteCameraCtrlAction& act, uint64_t now_ms);
 
@@ -96,15 +106,38 @@ private:
     void load_ui_prefs();
     std::string ui_prefs_path() const;
     void render_toast(uint64_t now_ms, const StudioPalette& pal);
+    void sync_lvsp_grid_slots();
+
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);
     void stop_current_ullc(bool allow_lvsp_stop);
-    void sync_quad_receivers();
+    void sync_grid_receivers();
     void sync_monitor_tally_states();
-    void stop_quad_tile(int idx, bool allow_lvsp_stop);
-    void stop_all_quad_tiles(bool allow_lvsp_stop);
+    void stop_grid_tile(int idx, bool allow_lvsp_stop);
+    void stop_all_grid_tiles(bool allow_lvsp_stop);
     void run_lvsp_discovery_worker();
 #endif
+
+    struct GridSlotRuntime {
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        std::unique_ptr<ullc::UllcD3d11ReceiverEngine> engine;
+#endif
+        bool is_ullc = false;
+        bool active_lvsp = false;
+        std::string key;
+        std::string uuid;
+        std::string lvsp_source_id;
+        std::string name;
+        std::string ip;
+        std::string os;
+        std::string codec;
+        uint16_t lvsp_port = 5029;
+        uint16_t stream_id = 0;
+        uint64_t fps_prev_seq = 0;
+        uint64_t fps_prev_ms = 0;
+        double measured_fps = 0.0;
+        uint32_t missed_disc_scans = 0;
+    };
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
@@ -126,7 +159,7 @@ private:
         RemoteCameraCtrlAction act{};
         uint32_t seq = 0;
     };
-    struct QuadSlotCoord {
+    struct GridSlotCoord {
         uint16_t stream_id = 0;
         uint16_t bound_port = 0;
         bool is_primary = false;
@@ -143,21 +176,7 @@ private:
         uint16_t ctrl_port = 0;
         bool lvsp_connected = false;
     };
-    struct QuadSlotRuntime {
-        std::unique_ptr<ullc::UllcD3d11ReceiverEngine> engine;
-        std::string uuid;
-        std::string name;
-        std::string ip;
-        std::string os;
-        uint16_t lvsp_port = 5029;
-        uint16_t stream_id = 0;
-        uint64_t fps_prev_seq = 0;
-        uint64_t fps_prev_ms = 0;
-        double measured_fps = 0.0;
-        uint32_t missed_disc_scans = 0;
-    };
-    std::array<QuadSlotRuntime, 4> quad_slots_{};
-    std::array<QuadSlotCoord, 4> quad_coord_{};
+    std::array<GridSlotCoord, kMaxGridSlots> grid_coord_{};
     std::unique_ptr<ullc::UllcD3d11ReceiverEngine> ullc_engine_;
     bool cli_pinned_ullc_ = false;
     bool ullc_audit_hash_ = false;
@@ -201,9 +220,16 @@ private:
     std::string coord_pinned_ip_;
 #endif
 #endif
+
+    std::array<GridSlotRuntime, kMaxGridSlots> grid_slots_{};
+    std::array<VideoTexture, kMaxGridSlots> grid_tex_{};
+    std::array<bool, kMaxGridSlots> persisted_vcam_enabled_{};
+    std::vector<std::string> manually_stopped_keys_;
+    uint32_t prev_vcam_live_mask_ = 0;
+
+    VCamExportManager vcam_mgr_;
     lvm::Monitor monitor_;
     VideoTexture video_tex_;
-    std::array<VideoTexture, 4> quad_tex_{};
     AppState state_;
     StudioFonts fonts_;
     bool theme_dirty_ = true;

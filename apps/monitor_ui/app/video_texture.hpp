@@ -34,12 +34,19 @@ public:
     VideoTexture(const VideoTexture&) = delete;
     VideoTexture& operator=(const VideoTexture&) = delete;
 
+    void swap(VideoTexture& other) noexcept;
+
     // Pulls the newest decoded frame from Monitor and uploads it into SDL_Renderer texture.
     bool update(SDL_Renderer* renderer, lvm::Monitor& monitor);
+    bool update_source(SDL_Renderer* renderer, lvm::Monitor& monitor, const std::string& source_id);
+    bool upload_frame_view(SDL_Renderer* renderer, const LvmFrameView& v);
 
 #if defined(_WIN32)
     // Native D3D11 upload for standard LanVid CPU frames when running on DXGI_PRESENT_ALLOW_TEARING swapchain.
     bool update_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm::Monitor& monitor);
+    bool update_source_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm::Monitor& monitor,
+                             const std::string& source_id);
+    bool upload_frame_view_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, const LvmFrameView& v);
     bool save_ppm_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, const char* path) const;
 
 #if defined(LVM_HAS_ULLC_D3D11)
@@ -53,6 +60,9 @@ public:
     void destroy();
 
     SDL_Texture* texture() const noexcept { return tex_; }
+#if defined(_WIN32)
+    ID3D11ShaderResourceView* d3d11_srv() const noexcept { return active_srv_; }
+#endif
     ImTextureID imgui_texture_id() const noexcept {
 #if defined(_WIN32)
         if (active_srv_ != nullptr) {

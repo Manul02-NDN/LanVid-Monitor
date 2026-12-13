@@ -55,6 +55,10 @@ public:
     void set_frame_ready_callback(LvmFrameReadyCallback cb, void* user_data);
     int acquire_latest_frame(uint64_t min_seq, LvmFrameView& out_view, LvmFrameLease& out_lease);
     void release_frame(LvmFrameLease lease);
+    LvmErrorCode set_multiview_enabled(bool enabled);
+    int acquire_source_frame(const std::string& source_id, uint64_t min_seq,
+                             LvmFrameView& out_view, LvmFrameLease& out_lease);
+    void release_source_frame(const std::string& source_id, LvmFrameLease lease);
     LvmErrorCode save_snapshot(const std::string& path);
 
     LvmErrorCode set_playout_delay(uint32_t delay_ms, bool fixed_mode);

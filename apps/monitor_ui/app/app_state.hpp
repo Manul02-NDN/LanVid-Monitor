@@ -1,5 +1,6 @@
 #pragma once
-// Shared UI state, telemetry ring buffer, and user interface preferences for LanVid Monitor UI.
+// Shared UI state, telemetry ring buffer, 9-slot 3x3 Multiview state, Virtual Camera state,
+// and user interface preferences for LanVid Monitor UI.
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,8 @@
 #include "lanvid_monitor/monitor_types.h"
 
 namespace lvm::ui {
+
+inline constexpr size_t kMaxGridSlots = 9u;
 
 enum class ActiveTab {
     Monitor = 0,
@@ -96,17 +99,32 @@ inline uint32_t count_visible_legacy_sources(const std::vector<LvmSourceInfo>& s
     return n;
 }
 
+// Stable identity key for persistent slot pinning (1..9) across both ULLC and classic LVSP cameras.
+inline std::string make_lvsp_camera_key(const LvmSourceInfo& s) {
+    if (s.sender_ip[0] != '\0') return std::string("lvsp:") + s.sender_ip;
+    return std::string("lvsp:") + s.source_id;
+}
+
 enum class MonitorViewMode {
-    Solo = 0,
-    Quad2x2 = 1,
+    Solo    = 0,
+    Grid2x2 = 1,
+    Grid3x3 = 2,
 };
 
-struct QuadTileState {
+inline constexpr bool is_grid_view_mode(MonitorViewMode m) noexcept {
+    return m == MonitorViewMode::Grid2x2 || m == MonitorViewMode::Grid3x3;
+}
+
+struct GridTileState {
     bool assigned = false;
+    bool is_ullc = true;          // true = ULLC-HE Zero-Copy, false = standard LVSP v1 stream
+    std::string key;              // persistent camera key (UUID or "lvsp:<ip>")
     std::string uuid;
+    std::string lvsp_source_id;   // "slot:0..15" when !is_ullc
     std::string name;
     std::string ip;
     std::string os;
+    std::string codec;
     uint16_t stream_id = 0;
     uint16_t bound_udp_port = 0;
     bool is_primary = false;
@@ -125,6 +143,11 @@ struct QuadTileState {
     uint8_t wifi_rate_scale_pct = 100;
     uint8_t wifi_link_grade = 0;  // 0=Clean, 1=FEC Active, 2=Adaptive Trim
     bool firewall_blocked = false;
+
+    // Per-stream Virtual Camera state (LanVid Cam 1..9)
+    bool vcam_enabled = false;
+    uint32_t vcam_readers = 0;    // >0 when OBS / Zoom / Teams / Chrome is actively capturing
+    std::string vcam_device_name;
 };
 
 struct RemoteCameraCtrlAction {
@@ -147,12 +170,15 @@ struct AppState {
     bool hud_pinned = false;
     bool auto_save_config = true;
 
-    // Gate M9: Director 2x2 Quad Multiview <-> Solo mode
+    // Director 3x3 (up to 9 cameras) / 2x2 Multiview <-> Solo mode
     MonitorViewMode view_mode = MonitorViewMode::Solo;
+    MonitorViewMode preferred_grid_mode = MonitorViewMode::Grid3x3;
     int solo_tile_index = 0;
-    std::array<QuadTileState, 4> quad_tiles{};
+    std::array<GridTileState, kMaxGridSlots> grid_tiles{};
+    std::array<std::string, kMaxGridSlots> pinned_slot_keys{};
+    bool vcam_driver_available = false;
 
-    // Gate M5.2 / M9 ULLC auto-discovery, Shared Zero-Copy / Primary status, Tally, Health & Auto-Diagnostics
+    // ULLC auto-discovery, Shared Zero-Copy / Primary status, Tally, Health & Auto-Diagnostics
     std::vector<DiscoveredUllcCamera> ullc_cameras;
     std::string selected_ullc_uuid;
     uint16_t active_ullc_stream_id = 0;

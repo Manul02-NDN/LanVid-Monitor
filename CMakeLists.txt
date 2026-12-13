@@ -38,6 +38,7 @@ set(LVM_CORE_SOURCES
   src/stream/direct_receiver_backend.cpp
   src/stream/multicam_selector_backend.cpp
   src/telemetry/stats_aggregator.cpp
+  src/vcam/vcam_registry.cpp
 )
 
 if(APPLE)
@@ -112,6 +113,30 @@ if(LVM_BUILD_SHARED)
   lvm_copy_windows_runtime_dlls(lanvid_monitor_core)
 endif()
 
+# ---- Windows x64 Proprietary DirectShow Virtual Camera Driver (Slots 1..9) ----
+if(WIN32)
+  add_library(lanvid_virtual_cam SHARED
+    src/vcam/win32/lanvid_vcam_dshow.cpp
+    src/vcam/win32/lanvid_vcam.def
+  )
+  set_target_properties(lanvid_virtual_cam PROPERTIES
+    OUTPUT_NAME "LanVidVirtualCam"
+    PREFIX ""
+  )
+  target_include_directories(lanvid_virtual_cam PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  target_link_libraries(lanvid_virtual_cam PRIVATE
+    ole32
+    oleaut32
+    strmiids
+    uuid
+    advapi32
+  )
+  lvm_configure_target(lanvid_virtual_cam)
+endif()
+
 # ---- Headless diagnostic & control CLI ----
 if(LVM_BUILD_CLI)
   add_executable(lanvid_monitor_cli apps/monitor_cli/main.cpp)
@@ -145,6 +170,17 @@ if(LVM_BUILD_TESTS)
   lvm_add_test_target(test_watchdog_fsm     tests/test_watchdog_fsm.cpp)
   lvm_add_test_target(test_config_store     tests/test_config_store.cpp)
   lvm_add_test_target(test_lanvid_loopback  tests/test_lanvid_loopback.cpp)
+  lvm_add_test_target(test_vcam_and_9streams tests/test_vcam_and_9streams.cpp)
+  if(WIN32 AND TARGET lanvid_virtual_cam)
+    add_dependencies(test_vcam_and_9streams lanvid_virtual_cam)
+    target_link_libraries(test_vcam_and_9streams PRIVATE ole32 oleaut32 strmiids uuid advapi32)
+    add_custom_command(TARGET test_vcam_and_9streams POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:lanvid_virtual_cam>
+        $<TARGET_FILE_DIR:test_vcam_and_9streams>/LanVidVirtualCam.dll
+      COMMENT "Copying LanVidVirtualCam.dll next to test_vcam_and_9streams"
+    )
+  endif()
 endif()
 
 # ---- Native Cross-Platform Desktop UI (macOS Metal / Windows D3D11 / Linux Vulkan-OpenGL) ----

@@ -68,6 +68,15 @@ LVM_API int lvm_acquire_latest_frame(LvmMonitorHandle* handle, uint64_t min_fram
                                      LvmFrameView* out_frame, LvmFrameLease* out_lease);
 LVM_API void lvm_release_frame(LvmMonitorHandle* handle, LvmFrameLease lease);
 
+/* ---- 9-Stream Multiview & Per-Source Frame Acquisition ---- */
+/* Enables/disables concurrent multi-source LVSP decoding (up to 9 simultaneous streams). */
+LVM_API int lvm_set_multiview_enabled(LvmMonitorHandle* handle, int enabled);
+LVM_API int lvm_acquire_source_frame(LvmMonitorHandle* handle, const char* source_id,
+                                     uint64_t min_frame_seq, LvmFrameView* out_frame,
+                                     LvmFrameLease* out_lease);
+LVM_API void lvm_release_source_frame(LvmMonitorHandle* handle, const char* source_id,
+                                      LvmFrameLease lease);
+
 /* Writes the latest decoded frame as binary PPM (P6) to `path`. */
 LVM_API int lvm_save_snapshot(LvmMonitorHandle* handle, const char* path);
 

@@ -15,9 +15,9 @@ namespace lvm::ui {
 
 namespace {
 
-// Screen rect of the floating ULLC top bar for the current frame (2x2 tiles ignore clicks inside it).
-bool s_quad_block_active = false;
-ImVec4 s_quad_block_rect(0.0f, 0.0f, 0.0f, 0.0f);
+// Screen rect of the floating ULLC top bar for the current frame (3x3 / 2x2 tiles ignore clicks inside it).
+bool s_grid_block_active = false;
+ImVec4 s_grid_block_rect(0.0f, 0.0f, 0.0f, 0.0f);
 
 ImVec4 fit_aspect(ImVec2 box_p0, ImVec2 box_p1, int img_w, int img_h) {
     const float bw = std::max(1.0f, box_p1.x - box_p0.x);
@@ -34,6 +34,102 @@ ImVec4 fit_aspect(ImVec2 box_p0, ImVec2 box_p1, int img_w, int img_h) {
     return ImVec4(ox, oy, ox + rw, oy + rh);
 }
 
+// Draws a rounded 3-state Virtual Camera pill ("VCAM" / "● VCAM" / "● VCAM LIVE") with full tooltip.
+bool draw_vcam_pill(ImDrawList* dl,
+                    const char* btn_id,
+                    ImVec2 p0,
+                    float height,
+                    bool enabled,
+                    uint32_t readers,
+                    const std::string& device_name,
+                    UiLang lang) {
+    const bool is_live = enabled && (readers > 0u);
+    const char* lbl    = is_live ? "VCAM LIVE" : "VCAM";
+    const ImVec2 tsz   = ImGui::CalcTextSize(lbl);
+    const float dot_w  = enabled ? 11.0f : 0.0f;
+    const float width  = tsz.x + dot_w + 16.0f;
+    const ImVec2 p1(p0.x + width, p0.y + height);
+    const float cy = (p0.y + p1.y) * 0.5f;
+
+    ImGui::SetCursorScreenPos(p0);
+    const bool clicked = ImGui::InvisibleButton(btn_id, ImVec2(width, height));
+    const bool hov     = ImGui::IsItemHovered();
+    if (hov) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (is_live) {
+            ImGui::SetTooltip("%s\n%s (%u)",
+                              device_name.c_str(),
+                              tr(lang, Str::TipVCamLive),
+                              unsigned(readers));
+        } else if (enabled) {
+            ImGui::SetTooltip("%s\n%s",
+                              device_name.c_str(),
+                              tr(lang, Str::TipVCamReady));
+        } else {
+            ImGui::SetTooltip("%s\n%s",
+                              device_name.c_str(),
+                              tr(lang, Str::TipVCamOff));
+        }
+    }
+
+    ImU32 bg = hov ? IM_COL32(30, 35, 46, 232) : IM_COL32(15, 18, 24, 196);
+    ImU32 br = hov ? IM_COL32(148, 163, 184, 155) : IM_COL32(255, 255, 255, 42);
+    ImU32 fg = IM_COL32(203, 213, 225, 230);
+    if (is_live) {
+        bg = hov ? IM_COL32(16, 185, 129, 215) : IM_COL32(5, 150, 105, 195);
+        br = IM_COL32(110, 231, 183, 245);
+        fg = IM_COL32(255, 255, 255, 255);
+    } else if (enabled) {
+        bg = hov ? IM_COL32(37, 99, 235, 205) : IM_COL32(37, 99, 235, 170);
+        br = IM_COL32(147, 197, 253, 235);
+        fg = IM_COL32(255, 255, 255, 255);
+    }
+
+    dl->AddRectFilled(p0, p1, bg, 7.5f);
+    dl->AddRect(p0, p1, br, 7.5f, 0, enabled ? 1.25f : 1.0f);
+    float tx = p0.x + 8.0f;
+    if (enabled) {
+        dl->AddCircleFilled(ImVec2(tx + 3.0f, cy), 3.1f,
+                            is_live ? IM_COL32(167, 243, 208, 255) : IM_COL32(191, 219, 254, 255), 10);
+        tx += dot_w;
+    }
+    dl->AddText(ImVec2(tx, cy - tsz.y * 0.5f), fg, lbl);
+    return clicked;
+}
+
+float calc_vcam_pill_width(bool enabled, uint32_t readers) {
+    const bool is_live = enabled && (readers > 0u);
+    const char* lbl    = is_live ? "VCAM LIVE" : "VCAM";
+    const ImVec2 tsz   = ImGui::CalcTextSize(lbl);
+    return tsz.x + (enabled ? 11.0f : 0.0f) + 16.0f;
+}
+
+void render_grid_layout_popup(AppState& state, const StudioPalette& pal, const MonitorViewCallbacks& cbs) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+    if (ImGui::BeginPopup("##grid_layout_popup")) {
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "Multiview Layout" : "Розкладка мультив'ю");
+        if (ImGui::MenuItem(state.lang == UiLang::En ? "3×3 Grid (Up to 9 Cameras)"
+                                                     : "Сітка 3×3 (до 9 камер)",
+                            "G", state.view_mode == MonitorViewMode::Grid3x3)) {
+            if (cbs.on_set_view_mode) cbs.on_set_view_mode(MonitorViewMode::Grid3x3);
+        }
+        if (ImGui::MenuItem(state.lang == UiLang::En ? "2×2 Grid (4 Cameras)"
+                                                     : "Сітка 2×2 (4 камери)",
+                            nullptr, state.view_mode == MonitorViewMode::Grid2x2)) {
+            if (cbs.on_set_view_mode) cbs.on_set_view_mode(MonitorViewMode::Grid2x2);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(state.lang == UiLang::En ? "Solo 1×1 (Active Camera)"
+                                                     : "Соло 1×1 (Обрана камера)",
+                            "1..9", state.view_mode == MonitorViewMode::Solo)) {
+            if (cbs.on_set_view_mode) cbs.on_set_view_mode(MonitorViewMode::Solo);
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+}
+
 void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioPalette& pal,
                                   const StudioFonts& fonts, const MonitorViewCallbacks& cbs) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -46,8 +142,7 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     dl->AddRectFilled(bp0, bp1, IM_COL32(18, 20, 26, 214), 12.0f);
     dl->AddRect(bp0, bp1, IM_COL32(255, 255, 255, 34), 12.0f);
 
-    // Background hit-blocker: clicks on empty bar space / telemetry text never leak to the video or 2x2 tiles.
-    // AllowOverlap lets the pill buttons submitted below still take hover and clicks.
+    // Background hit-blocker: clicks on empty bar space / telemetry text never leak to the video or 3x3 tiles.
     ImGui::SetCursorScreenPos(bp0);
     ImGui::SetNextItemAllowOverlap();
     ImGui::InvisibleButton("##ullc_topbar_bg", ImVec2(std::max(1.0f, bp1.x - bp0.x), bar_h));
@@ -57,76 +152,64 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
 
     if (fonts.small) ImGui::PushFont(fonts.small);
 
-    // Right: Primary (:51220) / Shared Zero-Copy (OBS) + FPS • Mbps • QDel P99 • Tearing-Free ON + 2x2 Grid + Fullscreen
-    char right_txt[260];
-    const char* mode_lbl = state.ullc_is_primary ? "Primary" : "Shared Zero-Copy (OBS)";
-    char port_part[24] = "";
-    if (state.ullc_is_primary && state.ullc_bound_port > 0) {
-        std::snprintf(port_part, sizeof(port_part), " (:%u)", unsigned(state.ullc_bound_port));
-    }
-    char health_part[80] = "";
-    if (state.ullc_wifi_link_grade == 2u) {
-        std::snprintf(health_part, sizeof(health_part), "  •  Wi-Fi %u%%",
-                      unsigned(state.ullc_wifi_scale_pct));
-    } else if (state.ullc_wifi_link_grade == 1u) {
-        std::snprintf(health_part, sizeof(health_part), "  •  FEC");
-    }
-    if (state.ullc_battery_pct <= 100u) {
-        char bat_tmp[24];
-        std::snprintf(bat_tmp, sizeof(bat_tmp), "  •  %u%%%s",
-                      unsigned(state.ullc_battery_pct),
-                      state.ullc_battery_charging ? "+" : "");
-        std::strncat(health_part, bat_tmp, sizeof(health_part) - std::strlen(health_part) - 1);
-    }
-    if (state.ullc_thermal_level >= 4u) {
-        std::strncat(health_part, " CRIT", sizeof(health_part) - std::strlen(health_part) - 1);
-    } else if (state.ullc_thermal_level >= 3u) {
-        std::strncat(health_part, " SEV", sizeof(health_part) - std::strlen(health_part) - 1);
-    }
-    std::snprintf(right_txt, sizeof(right_txt),
-                  "%s%s  •  %.0f fps  •  %.1f %s  •  QDel %.1f %s%s  •  %s",
-                  mode_lbl, port_part,
-                  state.telemetry.fps,
-                  state.ullc_bitrate_mbps, u_mbps,
-                  state.ullc_qdel_p99_ms, u_ms,
-                  health_part,
-                  state.ullc_allow_tearing ? "Tearing-Free ON" : "VSync ON");
-    ImVec2 rsz = ImGui::CalcTextSize(right_txt);
     const float fs_btn_w = 28.0f;
     const float fs_x = bp1.x - 10.0f - fs_btn_w;
 
-    // Rounded "2x2 Grid" / "Solo" toggle button right next to Fullscreen
-    const char* grid_lbl = (state.lang == UiLang::En) ? "2x2 Grid" : "Сітка 2x2";
+    // Split "3x3 Grid | ▾" button right next to Fullscreen (click toggles Solo <-> Grid, ▾ / right-click chooses 3x3 vs 2x2)
+    const bool in_grid = is_grid_view_mode(state.view_mode);
+    const MonitorViewMode disp_gm = in_grid ? state.view_mode
+                                            : (is_grid_view_mode(state.preferred_grid_mode)
+                                                   ? state.preferred_grid_mode
+                                                   : MonitorViewMode::Grid3x3);
+    const char* grid_lbl = (disp_gm == MonitorViewMode::Grid2x2)
+                               ? tr(state.lang, Str::BtnGrid2x2)
+                               : tr(state.lang, Str::BtnGrid3x3);
     const ImVec2 gsz = ImGui::CalcTextSize(grid_lbl);
-    const float grid_btn_w = gsz.x + 20.0f;
+    const float chev_w = 20.0f;
+    const float grid_main_w = gsz.x + 18.0f;
+    const float grid_btn_w = grid_main_w + chev_w;
     const float grid_x = fs_x - 6.0f - grid_btn_w;
     {
         const ImVec2 ga(grid_x, cy - 13.0f);
         const ImVec2 gb(grid_x + grid_btn_w, cy + 13.0f);
         ImGui::SetCursorScreenPos(ga);
-        if (ImGui::InvisibleButton("##ullc_grid_btn", ImVec2(grid_btn_w, 26.0f))) {
+        if (ImGui::InvisibleButton("##ullc_grid_btn", ImVec2(grid_main_w, 26.0f))) {
             if (cbs.on_set_view_mode) {
-                cbs.on_set_view_mode(state.view_mode == MonitorViewMode::Quad2x2
-                                         ? MonitorViewMode::Solo
-                                         : MonitorViewMode::Quad2x2);
+                cbs.on_set_view_mode(in_grid ? MonitorViewMode::Solo : disp_gm);
             }
         }
-        const bool hov = ImGui::IsItemHovered();
-        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        const bool is_quad = (state.view_mode == MonitorViewMode::Quad2x2);
+        const bool hov_main = ImGui::IsItemHovered();
+        if (hov_main && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            ImGui::OpenPopup("##grid_layout_popup");
+        }
+
+        ImGui::SetCursorScreenPos(ImVec2(ga.x + grid_main_w, ga.y));
+        if (ImGui::InvisibleButton("##ullc_grid_menu_btn", ImVec2(chev_w, 26.0f))) {
+            ImGui::OpenPopup("##grid_layout_popup");
+        }
+        const bool hov_chev = ImGui::IsItemHovered();
+        if (hov_main || hov_chev) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
         dl->AddRectFilled(ga, gb,
-                          is_quad ? IM_COL32(59, 130, 246, 120)
-                                  : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16)),
+                          in_grid ? IM_COL32(59, 130, 246, 125)
+                                  : ((hov_main || hov_chev) ? IM_COL32(255, 255, 255, 32)
+                                                            : IM_COL32(255, 255, 255, 16)),
                           8.0f);
         dl->AddRect(ga, gb,
-                    is_quad ? IM_COL32(96, 165, 250, 220) : IM_COL32(255, 255, 255, 42),
+                    in_grid ? IM_COL32(96, 165, 250, 225) : IM_COL32(255, 255, 255, 42),
                     8.0f);
-        dl->AddText(ImVec2(ga.x + 10.0f, cy - gsz.y * 0.5f),
-                    is_quad ? IM_COL32(255, 255, 255, 255) : IM_COL32(226, 232, 240, 235),
+        dl->AddLine(ImVec2(ga.x + grid_main_w, ga.y + 5.0f),
+                    ImVec2(ga.x + grid_main_w, gb.y - 5.0f),
+                    IM_COL32(255, 255, 255, 42), 1.0f);
+        dl->AddText(ImVec2(ga.x + 9.0f, cy - gsz.y * 0.5f),
+                    in_grid ? IM_COL32(255, 255, 255, 255) : IM_COL32(226, 232, 240, 235),
                     grid_lbl);
+        draw_icon_chevron(dl, ImVec2(ga.x + grid_main_w + chev_w * 0.5f, cy), 9.5f,
+                          IM_COL32(226, 232, 240, 225), true);
     }
+    render_grid_layout_popup(state, pal, cbs);
 
-    // Rounded FPS & Bitrate Profile pill button right next to "2x2 Grid"
+    // Rounded FPS & Bitrate Profile pill button right next to "3x3 Grid"
     char prof_lbl[48];
     char p_fps[16];
     char p_br[16];
@@ -201,7 +284,7 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     }
     ImGui::PopStyleVar();
 
-    // Rounded speaker Mute/Unmute pill (ULLC hides the bottom dock, so audio control lives on the top bar)
+    // Rounded speaker Mute/Unmute pill
     const float mute_btn_w = 30.0f;
     const float mute_x = prof_x - 6.0f - mute_btn_w;
     {
@@ -265,6 +348,21 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
         dl->AddText(ImVec2(ca.x + 9.0f, cy - ccsz.y * 0.5f),
                     IM_COL32(236, 242, 250, 245),
                     cam_ctrl_lbl);
+    }
+
+    // Per-Stream Virtual Camera toggle pill in Solo mode (toggles Virtual Camera for the active Solo stream!)
+    float controls_left_x = cam_btn_x;
+    if (!in_grid) {
+        const int si = std::clamp(state.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+        const auto& st_tile = state.grid_tiles[size_t(si)];
+        const float vcam_w  = calc_vcam_pill_width(st_tile.vcam_enabled, st_tile.vcam_readers);
+        const float vcam_x  = cam_btn_x - 6.0f - vcam_w;
+        if (draw_vcam_pill(dl, "##ullc_solo_vcam_btn", ImVec2(vcam_x, cy - 13.0f), 26.0f,
+                           st_tile.vcam_enabled, st_tile.vcam_readers, st_tile.vcam_device_name,
+                           state.lang)) {
+            if (cbs.on_toggle_solo_vcam) cbs.on_toggle_solo_vcam();
+        }
+        controls_left_x = vcam_x;
     }
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
@@ -376,15 +474,48 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     }
     ImGui::PopStyleVar();
 
-    if (cam_btn_x - 12.0f - rsz.x < bp0.x + 190.0f) {
+    char right_txt[260];
+    const char* mode_lbl = state.ullc_is_primary ? "Primary" : "Shared Zero-Copy (OBS)";
+    char port_part[24] = "";
+    if (state.ullc_is_primary && state.ullc_bound_port > 0) {
+        std::snprintf(port_part, sizeof(port_part), " (:%u)", unsigned(state.ullc_bound_port));
+    }
+    char health_part[80] = "";
+    if (state.ullc_wifi_link_grade == 2u) {
+        std::snprintf(health_part, sizeof(health_part), "  •  Wi-Fi %u%%",
+                      unsigned(state.ullc_wifi_scale_pct));
+    } else if (state.ullc_wifi_link_grade == 1u) {
+        std::snprintf(health_part, sizeof(health_part), "  •  FEC");
+    }
+    if (state.ullc_battery_pct <= 100u) {
+        char bat_tmp[24];
+        std::snprintf(bat_tmp, sizeof(bat_tmp), "  •  %u%%%s",
+                      unsigned(state.ullc_battery_pct),
+                      state.ullc_battery_charging ? "+" : "");
+        std::strncat(health_part, bat_tmp, sizeof(health_part) - std::strlen(health_part) - 1);
+    }
+    if (state.ullc_thermal_level >= 4u) {
+        std::strncat(health_part, " CRIT", sizeof(health_part) - std::strlen(health_part) - 1);
+    } else if (state.ullc_thermal_level >= 3u) {
+        std::strncat(health_part, " SEV", sizeof(health_part) - std::strlen(health_part) - 1);
+    }
+    std::snprintf(right_txt, sizeof(right_txt),
+                  "%s%s  •  %.0f fps  •  %.1f %s  •  QDel %.1f %s%s",
+                  mode_lbl, port_part,
+                  state.telemetry.fps,
+                  state.ullc_bitrate_mbps, u_mbps,
+                  state.ullc_qdel_p99_ms, u_ms,
+                  health_part);
+    ImVec2 rsz = ImGui::CalcTextSize(right_txt);
+    if (controls_left_x - 12.0f - rsz.x < bp0.x + 220.0f) {
         std::snprintf(right_txt, sizeof(right_txt),
-                      "%s%s  •  %.0f fps  •  %.1f %s%s",
-                      mode_lbl, port_part,
+                      "%.0f fps  •  %.1f %s%s",
                       state.telemetry.fps,
                       state.ullc_bitrate_mbps, u_mbps,
                       health_part);
         rsz = ImGui::CalcTextSize(right_txt);
     }
+
     {
         const ImVec2 fa(fs_x, cy - 13.0f);
         ImGui::SetCursorScreenPos(fa);
@@ -399,64 +530,74 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                              IM_COL32(230, 232, 240, 240), state.fullscreen);
     }
 
-    const float right_txt_x = std::max(bp0.x + 150.0f, cam_btn_x - 12.0f - rsz.x);
-    if (right_txt_x < cam_btn_x - 8.0f) {
-        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(cam_btn_x - 6.0f, bp1.y), true);
+    const float right_txt_x = std::max(bp0.x + 150.0f, controls_left_x - 12.0f - rsz.x);
+    if (right_txt_x < controls_left_x - 8.0f && state.ullc_active) {
+        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(controls_left_x - 6.0f, bp1.y), true);
         dl->AddText(ImVec2(right_txt_x, cy - rsz.y * 0.5f), IM_COL32(226, 232, 240, 240), right_txt);
         dl->PopClipRect();
     }
 
-    // Left: 1-click Camera Selector chips ([ Pixel 8 Pro (ON AIR) ], [ Galaxy S21 (PVW) ])
+    // Left: 1-click Camera Selector chips (supports up to 9 assigned slots / cameras cleanly!)
     float lx = bp0.x + 10.0f;
-    const float max_cam_x = right_txt_x - 16.0f;
-    if (state.ullc_cameras.empty()) {
+    const float max_cam_x = (state.ullc_active ? right_txt_x : controls_left_x) - 14.0f;
+    int active_tiles_count = 0;
+    for (const auto& gt : state.grid_tiles) {
+        if (gt.assigned) ++active_tiles_count;
+    }
+
+    if (active_tiles_count == 0 && state.ullc_cameras.empty()) {
         const char* scan_txt = state.lang == UiLang::En
                                    ? "Scanning LAN for LanVid Cameras (_lanvid._tcp)..."
                                    : "Автопошук камер LanVid (_lanvid._tcp)...";
         const ImVec2 ssz = ImGui::CalcTextSize(scan_txt);
         dl->AddText(ImVec2(lx + 4.0f, cy - ssz.y * 0.5f), IM_COL32(170, 178, 194, 230), scan_txt);
-    } else {
-        int cidx = 0;
-        for (const auto& cam : state.ullc_cameras) {
-            const char* t_tag = (cam.tally_state == 2) ? "ON AIR" : (cam.tally_state == 1 ? "PVW" : "READY");
-            const char* os_tag = (cam.os == "ios") ? "iOS · " : (cam.os == "android") ? "Android · " : "";
+    } else if (active_tiles_count > 0) {
+        const bool compact_chips = (active_tiles_count >= 4);
+        for (int ti = 0; ti < int(kMaxGridSlots); ++ti) {
+            const auto& gt = state.grid_tiles[size_t(ti)];
+            if (!gt.assigned) continue;
+
             char chip_lbl[160];
-            std::snprintf(chip_lbl, sizeof(chip_lbl), "%s (%s%s)", cam.name.c_str(), os_tag, t_tag);
+            if (compact_chips) {
+                std::snprintf(chip_lbl, sizeof(chip_lbl), "%d. %s", ti + 1, gt.name.c_str());
+            } else {
+                const char* t_tag = (gt.tally_state == 2) ? "ON AIR" : (gt.tally_state == 1 ? "PVW" : "READY");
+                std::snprintf(chip_lbl, sizeof(chip_lbl), "%d. %s (%s)", ti + 1, gt.name.c_str(), t_tag);
+            }
             const ImVec2 csz = ImGui::CalcTextSize(chip_lbl);
-            const float cw = csz.x + 28.0f;
+            const float cw = csz.x + 26.0f;
             if (lx + cw > max_cam_x) break;
 
-            const bool selected = (cam.stream_id != 0 && cam.stream_id == state.active_ullc_stream_id) ||
-                                  (!state.selected_ullc_uuid.empty() && cam.uuid == state.selected_ullc_uuid);
+            const bool selected = (!in_grid && state.solo_tile_index == ti);
             const ImVec2 ca(lx, cy - 13.5f);
             const ImVec2 cb(lx + cw, cy + 13.5f);
             char cid[40];
-            std::snprintf(cid, sizeof(cid), "##ullc_cam_chip_%d", cidx++);
+            std::snprintf(cid, sizeof(cid), "##ullc_slot_chip_%d", ti);
             ImGui::SetCursorScreenPos(ca);
             if (ImGui::InvisibleButton(cid, ImVec2(cw, 27.0f))) {
-                if (cbs.on_select_ullc_camera) cbs.on_select_ullc_camera(cam.uuid);
+                if (cbs.on_open_tile_solo) cbs.on_open_tile_solo(ti);
             }
             const bool hov = ImGui::IsItemHovered();
             if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
-            const ImU32 chip_bg = selected ? IM_COL32(59, 130, 246, 95)
+            const ImU32 chip_bg = selected ? IM_COL32(59, 130, 246, 105)
                                            : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16));
-            const ImU32 chip_br = (cam.tally_state == 2)
-                                      ? IM_COL32(239, 68, 68, selected ? 230 : 150)
-                                      : ((cam.tally_state == 1)
-                                             ? IM_COL32(34, 197, 94, selected ? 220 : 140)
+            const ImU32 chip_br = (gt.tally_state == 2)
+                                      ? IM_COL32(239, 68, 68, selected ? 235 : 155)
+                                      : ((gt.tally_state == 1)
+                                             ? IM_COL32(34, 197, 94, selected ? 225 : 140)
                                              : (selected ? IM_COL32(96, 165, 250, 210) : IM_COL32(255, 255, 255, 36)));
             dl->AddRectFilled(ca, cb, chip_bg, 8.5f);
             dl->AddRect(ca, cb, chip_br, 8.5f);
 
-            const ImU32 dot_c = (cam.tally_state == 2)
+            const ImU32 dot_c = (gt.tally_state == 2)
                                     ? IM_COL32(239, 68, 68, 255)
-                                    : (cam.tally_state == 1 ? IM_COL32(34, 197, 94, 255) : IM_COL32(148, 163, 184, 220));
-            dl->AddCircleFilled(ImVec2(ca.x + 10.5f, cy), 3.6f, dot_c, 12);
-            dl->AddText(ImVec2(ca.x + 19.0f, cy - csz.y * 0.5f),
+                                    : (gt.tally_state == 1 ? IM_COL32(34, 197, 94, 255) : IM_COL32(148, 163, 184, 220));
+            dl->AddCircleFilled(ImVec2(ca.x + 10.0f, cy), 3.5f, dot_c, 12);
+            dl->AddText(ImVec2(ca.x + 18.0f, cy - csz.y * 0.5f),
                         selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(226, 232, 240, 230),
                         chip_lbl);
-            lx += cw + 6.0f;
+            lx += cw + 5.0f;
         }
     }
 
@@ -521,7 +662,6 @@ void draw_compact_audio_meter(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float peak_d
     const float h = std::max(1.0f, p1.y - p0.y);
     dl->AddRectFilled(p0, p1, IM_COL32(15, 18, 24, 220), 3.0f);
 
-    // Map -60 dBFS .. 0 dBFS to [0..1]
     const auto norm = [](float db) {
         return std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
     };
@@ -544,43 +684,66 @@ void draw_compact_audio_meter(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float peak_d
     (void)w;
 }
 
-void render_quad_multiview(AppState& state, const std::array<const VideoTexture*, 4>& quad_textures,
+void render_grid_multiview(AppState& state,
+                           const std::array<const VideoTexture*, kMaxGridSlots>& grid_textures,
                            ImVec2 vp0, ImVec2 vp1, const StudioPalette& pal, const StudioFonts& fonts,
                            const MonitorViewCallbacks& cbs) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float gutter = 8.0f;
-    const float pad = 6.0f;
-    const float inner_w = std::max(100.0f, (vp1.x - vp0.x) - pad * 2.0f - gutter);
-    const float inner_h = std::max(100.0f, (vp1.y - vp0.y) - pad * 2.0f - gutter);
-    const float cell_w = inner_w * 0.5f;
-    const float cell_h = inner_h * 0.5f;
+    const bool is_3x3 = (state.view_mode == MonitorViewMode::Grid3x3);
+    const int grid_dim   = is_3x3 ? 3 : 2;
+    const int tile_count = grid_dim * grid_dim;  // 9 in 3x3, 4 in 2x2
 
-    for (int i = 0; i < 4; ++i) {
-        const int col = i % 2;
-        const int row = i / 2;
+    const float gutter  = is_3x3 ? 6.0f : 8.0f;
+    const float pad     = 6.0f;
+    const float inner_w = std::max(120.0f, (vp1.x - vp0.x) - pad * 2.0f - gutter * float(grid_dim - 1));
+    const float inner_h = std::max(120.0f, (vp1.y - vp0.y) - pad * 2.0f - gutter * float(grid_dim - 1));
+    const float cell_w  = inner_w / float(grid_dim);
+    const float cell_h  = inner_h / float(grid_dim);
+    const float round   = is_3x3 ? 9.0f : 10.0f;
+
+    for (int i = 0; i < tile_count; ++i) {
+        const int col = i % grid_dim;
+        const int row = i / grid_dim;
         const ImVec2 c0(vp0.x + pad + float(col) * (cell_w + gutter),
                         vp0.y + pad + float(row) * (cell_h + gutter));
         const ImVec2 c1(c0.x + cell_w, c0.y + cell_h);
 
-        const auto& tile = state.quad_tiles[size_t(i)];
-        const VideoTexture* tex = quad_textures[size_t(i)];
-        const float round = 10.0f;
+        const auto& tile = state.grid_tiles[size_t(i)];
+        const VideoTexture* tex = grid_textures[size_t(i)];
 
         // Cell background
         dl->AddRectFilled(c0, c1, IM_COL32(14, 16, 22, 255), round);
 
-        // Clickable tile hit area (instant jump to Solo on click!). AllowOverlap lets the floating top bar
-        // (submitted later) win hover; clicks under the bar or while any popup is open never reach the tile.
+        // Compute top-right VCAM button rect up front so clicking [VCAM] NEVER triggers Solo jump!
+        const bool show_vcam_btn = tile.assigned || tile.vcam_enabled;
+        ImVec4 vcam_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        if (show_vcam_btn) {
+            if (fonts.small) ImGui::PushFont(fonts.small);
+            const float vw = calc_vcam_pill_width(tile.vcam_enabled, tile.vcam_readers);
+            if (fonts.small) ImGui::PopFont();
+            const float vh = is_3x3 ? 22.0f : 24.0f;
+            // Shift top-row VCAM buttons safely below the auto-hiding floating top bar when it is visible!
+            const float top_clear_y = (row == 0 && s_grid_block_active)
+                                          ? std::max(c0.y + 8.0f, s_grid_block_rect.w + 6.0f)
+                                          : (c0.y + 8.0f);
+            const float vx = c1.x - 8.0f - vw;
+            vcam_rect = ImVec4(vx, top_clear_y, vx + vw, top_clear_y + vh);
+        }
+
+        // Clickable tile hit area (instant jump to Solo on click!)
         char btn_id[32];
-        std::snprintf(btn_id, sizeof(btn_id), "##quad_tile_%d", i);
+        std::snprintf(btn_id, sizeof(btn_id), "##grid_tile_%d", i);
         ImGui::SetCursorScreenPos(c0);
         ImGui::SetNextItemAllowOverlap();
         const bool clicked_raw = ImGui::InvisibleButton(btn_id, ImVec2(cell_w, cell_h));
         const ImVec2 mp = ImGui::GetIO().MousePos;
-        const bool under_bar = s_quad_block_active &&
-                               mp.x >= s_quad_block_rect.x && mp.x <= s_quad_block_rect.z &&
-                               mp.y >= s_quad_block_rect.y && mp.y <= s_quad_block_rect.w;
-        const bool blocked = under_bar || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+        const bool under_bar = s_grid_block_active &&
+                               mp.x >= s_grid_block_rect.x && mp.x <= s_grid_block_rect.z &&
+                               mp.y >= s_grid_block_rect.y && mp.y <= s_grid_block_rect.w;
+        const bool under_vcam = show_vcam_btn &&
+                                mp.x >= vcam_rect.x && mp.x <= vcam_rect.z &&
+                                mp.y >= vcam_rect.y && mp.y <= vcam_rect.w;
+        const bool blocked = under_bar || under_vcam || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
         const bool clicked = clicked_raw && !blocked;
         const bool hovered = ImGui::IsItemHovered() && !blocked;
         if (tile.assigned && hovered) {
@@ -591,13 +754,11 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
         }
 
         if (tile.assigned && tex && tex->has_frame()) {
-            // 16:9 aspect-preserving video inside tile (letterbox/pillarbox for 1080p & 720p)
             const ImVec4 r = fit_aspect(ImVec2(c0.x + 2.0f, c0.y + 2.0f),
                                         ImVec2(c1.x - 2.0f, c1.y - 2.0f),
                                         tex->width(), tex->height());
             dl->AddImage(tex->imgui_texture_id(), ImVec2(r.x, r.y), ImVec2(r.z, r.w));
         } else if (tile.assigned) {
-            // Connecting / waiting for first video frame
             if (fonts.small) ImGui::PushFont(fonts.small);
             char wait_txt[96];
             std::snprintf(wait_txt, sizeof(wait_txt), "%d. %s — %s",
@@ -610,17 +771,20 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
         } else {
             // Empty slot: clean dark mDNS waiting card (0 GPU/CPU load, no flicker)
             const ImVec2 center(c0.x + cell_w * 0.5f, c0.y + cell_h * 0.5f);
-            dl->AddCircle(ImVec2(center.x, center.y - 14.0f), 16.0f, IM_COL32(100, 116, 139, 70), 24, 1.5f);
+            const float circ_r = is_3x3 ? 13.5f : 16.0f;
+            dl->AddCircle(ImVec2(center.x, center.y - 12.0f), circ_r, IM_COL32(100, 116, 139, 70), 24, 1.5f);
             if (fonts.small) ImGui::PushFont(fonts.small);
             char slot_num[8];
             std::snprintf(slot_num, sizeof(slot_num), "%d", i + 1);
             const ImVec2 nsz = ImGui::CalcTextSize(slot_num);
-            dl->AddText(ImVec2(center.x - nsz.x * 0.5f, center.y - 14.0f - nsz.y * 0.5f),
-                        IM_COL32(148, 163, 184, 160), slot_num);
+            dl->AddText(ImVec2(center.x - nsz.x * 0.5f, center.y - 12.0f - nsz.y * 0.5f),
+                        IM_COL32(148, 163, 184, 165), slot_num);
             const char* empty_msg = state.lang == UiLang::En ? "Waiting for camera..." : "Очікування камери...";
             const ImVec2 esz = ImGui::CalcTextSize(empty_msg);
-            dl->AddText(ImVec2(center.x - esz.x * 0.5f, center.y + 10.0f),
-                        IM_COL32(100, 116, 139, 185), empty_msg);
+            if (esz.x < cell_w - 16.0f) {
+                dl->AddText(ImVec2(center.x - esz.x * 0.5f, center.y + 8.0f),
+                            IM_COL32(100, 116, 139, 185), empty_msg);
+            }
             if (fonts.small) ImGui::PopFont();
         }
 
@@ -630,10 +794,10 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
         if (tile.assigned) {
             if (tile.tally_state == 2u) {
                 border_col = IM_COL32(239, 68, 68, 240);
-                border_thick = 2.6f;
+                border_thick = is_3x3 ? 2.2f : 2.6f;
             } else if (tile.tally_state == 1u) {
                 border_col = IM_COL32(34, 197, 94, 220);
-                border_thick = 2.0f;
+                border_thick = is_3x3 ? 1.8f : 2.0f;
             } else {
                 border_col = hovered ? IM_COL32(148, 163, 184, 200) : IM_COL32(100, 116, 139, 140);
                 border_thick = 1.4f;
@@ -642,19 +806,30 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
         dl->AddRect(ImVec2(c0.x + 1.0f, c0.y + 1.0f), ImVec2(c1.x - 1.0f, c1.y - 1.0f),
                     border_col, round, 0, border_thick);
 
-        // Minimalist bottom HUD pill + live audio meter bar on assigned tiles
+        // Per-tile [VCAM] button in top-right corner
+        if (show_vcam_btn) {
+            if (fonts.small) ImGui::PushFont(fonts.small);
+            char vbtn_id[32];
+            std::snprintf(vbtn_id, sizeof(vbtn_id), "##tile_vcam_%d", i);
+            if (draw_vcam_pill(dl, vbtn_id, ImVec2(vcam_rect.x, vcam_rect.y),
+                               vcam_rect.w - vcam_rect.y, tile.vcam_enabled,
+                               tile.vcam_readers, tile.vcam_device_name, state.lang)) {
+                if (cbs.on_toggle_tile_vcam) cbs.on_toggle_tile_vcam(i);
+            }
+            if (fonts.small) ImGui::PopFont();
+        }
+
+        // Minimalist adaptive bottom HUD pill + live audio meter bar on assigned tiles
         if (tile.assigned) {
             if (fonts.small) ImGui::PushFont(fonts.small);
 
-            // Vertical live audio level meter on bottom-right of tile
-            const float meter_w = 8.0f;
-            const float meter_h = std::min(76.0f, cell_h * 0.36f);
-            const ImVec2 mp0(c1.x - 10.0f - meter_w, c1.y - 10.0f - meter_h);
-            const ImVec2 mp1(c1.x - 10.0f, c1.y - 10.0f);
+            const float inset = is_3x3 ? 7.0f : 10.0f;
+            const float meter_w = is_3x3 ? 7.0f : 8.0f;
+            const float meter_h = std::clamp(cell_h * 0.34f, 34.0f, 74.0f);
+            const ImVec2 mp0(c1.x - inset - meter_w, c1.y - inset - meter_h);
+            const ImVec2 mp1(c1.x - inset, c1.y - inset);
             draw_compact_audio_meter(dl, mp0, mp1, tile.audio_peak_dbfs, tile.audio_rms_dbfs);
 
-            // Compact rounded status pill at bottom-left
-            char pill_txt[220];
             char res_part[32] = "";
             if (tile.height > 0) {
                 std::snprintf(res_part, sizeof(res_part), "%dp%.0f", tile.height,
@@ -662,52 +837,60 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
             } else {
                 std::snprintf(res_part, sizeof(res_part), "--");
             }
-            char bat_part[32] = "";
-            if (tile.battery_pct <= 100u) {
-                std::snprintf(bat_part, sizeof(bat_part), " • %u%%%s",
-                              unsigned(tile.battery_pct), tile.battery_charging ? "+" : "");
+
+            char pill_txt[220];
+            if (cell_w >= 430.0f) {
+                char bat_part[32] = "";
+                if (tile.battery_pct <= 100u) {
+                    std::snprintf(bat_part, sizeof(bat_part), " • %u%%%s",
+                                  unsigned(tile.battery_pct), tile.battery_charging ? "+" : "");
+                }
+                char therm_part[40] = "";
+                if (tile.wifi_link_grade == 2u) {
+                    std::snprintf(therm_part, sizeof(therm_part), " • Wi-Fi %u%%", unsigned(tile.wifi_rate_scale_pct));
+                } else if (tile.wifi_link_grade == 1u) {
+                    std::snprintf(therm_part, sizeof(therm_part), " • FEC");
+                }
+                if (tile.thermal_level >= 4u) {
+                    std::strncat(therm_part, " • CRIT", sizeof(therm_part) - std::strlen(therm_part) - 1);
+                } else if (tile.thermal_level >= 3u) {
+                    std::strncat(therm_part, " • SEV", sizeof(therm_part) - std::strlen(therm_part) - 1);
+                }
+                const char* role_lbl = tile.is_ullc ? (tile.is_primary ? "PRI" : "SHM") : tile.codec.c_str();
+                std::snprintf(pill_txt, sizeof(pill_txt), "%d. %s  •  %s  •  %.1fM  •  %s%s%s",
+                              i + 1, tile.name.c_str(), res_part, tile.bitrate_mbps,
+                              role_lbl, bat_part, therm_part);
+            } else {
+                // Compact 3x3 pill so narrow windows stay crisp without truncated noise
+                char warn_sfx[16] = "";
+                if (tile.thermal_level >= 4u) std::snprintf(warn_sfx, sizeof(warn_sfx), " • CRIT");
+                else if (tile.thermal_level >= 3u) std::snprintf(warn_sfx, sizeof(warn_sfx), " • SEV");
+                else if (tile.battery_pct <= 15u) std::snprintf(warn_sfx, sizeof(warn_sfx), " • %u%%", unsigned(tile.battery_pct));
+                std::snprintf(pill_txt, sizeof(pill_txt), "%d. %s • %s • %.1fM%s",
+                              i + 1, tile.name.c_str(), res_part, tile.bitrate_mbps, warn_sfx);
             }
-            char therm_part[40] = "";
-            if (tile.wifi_link_grade == 2u) {
-                std::snprintf(therm_part, sizeof(therm_part), " • Wi-Fi %u%%", unsigned(tile.wifi_rate_scale_pct));
-            } else if (tile.wifi_link_grade == 1u) {
-                std::snprintf(therm_part, sizeof(therm_part), " • FEC");
-            }
-            if (tile.thermal_level >= 4u) {
-                std::strncat(therm_part, " • CRIT", sizeof(therm_part) - std::strlen(therm_part) - 1);
-            } else if (tile.thermal_level >= 3u) {
-                std::strncat(therm_part, " • SEV", sizeof(therm_part) - std::strlen(therm_part) - 1);
-            }
-            std::snprintf(pill_txt, sizeof(pill_txt), "%d. %s  •  %s  •  %.1fM  •  %s%s%s",
-                          i + 1,
-                          tile.name.c_str(),
-                          res_part,
-                          tile.bitrate_mbps,
-                          tile.is_primary ? "PRI" : "SHM",
-                          bat_part,
-                          therm_part);
 
             const ImVec2 tsz = ImGui::CalcTextSize(pill_txt);
-            const float max_pw = std::max(80.0f, (mp0.x - 8.0f) - (c0.x + 10.0f));
-            const float pw = std::min(max_pw, tsz.x + 28.0f);
-            const float ph = 26.0f;
-            const ImVec2 pp0(c0.x + 10.0f, c1.y - 10.0f - ph);
-            const ImVec2 pp1(pp0.x + pw, c1.y - 10.0f);
+            const float max_pw = std::max(70.0f, (mp0.x - 6.0f) - (c0.x + inset));
+            const float pw = std::min(max_pw, tsz.x + 26.0f);
+            const float ph = is_3x3 ? 23.0f : 26.0f;
+            const ImVec2 pp0(c0.x + inset, c1.y - inset - ph);
+            const ImVec2 pp1(pp0.x + pw, c1.y - inset);
 
             const bool warn_health = (tile.battery_pct <= 15u && !tile.battery_charging) ||
                                      (tile.thermal_level >= 3u);
-            dl->AddRectFilled(pp0, pp1, IM_COL32(15, 18, 24, 210), 8.5f);
+            dl->AddRectFilled(pp0, pp1, IM_COL32(15, 18, 24, 212), 7.5f);
             dl->AddRect(pp0, pp1,
                         warn_health ? IM_COL32(245, 158, 11, 210) : IM_COL32(255, 255, 255, 34),
-                        8.5f);
+                        7.5f);
 
             const ImU32 dot_c = (tile.tally_state == 2u)
                                     ? IM_COL32(239, 68, 68, 255)
                                     : (tile.tally_state == 1u ? IM_COL32(34, 197, 94, 255)
                                                               : IM_COL32(148, 163, 184, 220));
-            dl->AddCircleFilled(ImVec2(pp0.x + 10.0f, (pp0.y + pp1.y) * 0.5f), 3.6f, dot_c, 12);
-            dl->PushClipRect(ImVec2(pp0.x + 18.0f, pp0.y), ImVec2(pp1.x - 6.0f, pp1.y), true);
-            dl->AddText(ImVec2(pp0.x + 19.0f, pp0.y + (ph - tsz.y) * 0.5f),
+            dl->AddCircleFilled(ImVec2(pp0.x + 9.5f, (pp0.y + pp1.y) * 0.5f), 3.4f, dot_c, 12);
+            dl->PushClipRect(ImVec2(pp0.x + 17.0f, pp0.y), ImVec2(pp1.x - 6.0f, pp1.y), true);
+            dl->AddText(ImVec2(pp0.x + 18.0f, pp0.y + (ph - tsz.y) * 0.5f),
                         warn_health ? IM_COL32(253, 230, 138, 255) : IM_COL32(241, 245, 249, 245),
                         pill_txt);
             dl->PopClipRect();
@@ -724,7 +907,6 @@ void render_overlay_hud(AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioPal
     const LvmTelemetry& tel = state.telemetry;
     const float pad = 14.0f;
 
-    // Top-left active source pill
     char src_line[160];
     const char* sname = tel.active_source_name[0]
                             ? tel.active_source_name
@@ -757,23 +939,35 @@ void render_overlay_hud(AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioPal
     dl->AddText(ImVec2(lp0.x + 22.0f, lp0.y + (30.0f - lsz.y) * 0.5f),
                 IM_COL32(242, 242, 247, 255), src_line);
 
-    // Top-right quick HUD action strip
-    const char* lbl_src = tr(state.lang, Str::BtnSwitchSource);
-    const char* lbl_idr = "IDR";
+    // Top-right quick HUD action strip (including VCAM + 3x3 Grid!)
+    const int si = std::clamp(state.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+    const auto& st_tile = state.grid_tiles[size_t(si)];
+    const float w_vcam  = calc_vcam_pill_width(st_tile.vcam_enabled, st_tile.vcam_readers);
+    const char* lbl_grid = tr(state.lang, Str::BtnGrid3x3);
+    const char* lbl_src  = tr(state.lang, Str::BtnSwitchSource);
+    const char* lbl_idr  = "IDR";
     const char* lbl_snap = tr(state.lang, Str::BtnSnapshot);
-    const char* lbl_fs = state.fullscreen ? tr(state.lang, Str::BtnExitFullscreen)
-                                          : tr(state.lang, Str::BtnFullscreen);
+    const char* lbl_fs   = state.fullscreen ? tr(state.lang, Str::BtnExitFullscreen)
+                                            : tr(state.lang, Str::BtnFullscreen);
 
-    const float btn_h = 30.0f;
-    const float w_src = ImGui::CalcTextSize(lbl_src).x + 26.0f;
-    const float w_idr = ImGui::CalcTextSize(lbl_idr).x + 20.0f;
+    const float btn_h  = 30.0f;
+    const float w_grid = ImGui::CalcTextSize(lbl_grid).x + 20.0f;
+    const float w_src  = ImGui::CalcTextSize(lbl_src).x + 26.0f;
+    const float w_idr  = ImGui::CalcTextSize(lbl_idr).x + 20.0f;
     const float w_snap = ImGui::CalcTextSize(lbl_snap).x + 20.0f;
-    const float w_fs = ImGui::CalcTextSize(lbl_fs).x + 20.0f;
-    const float gap = 6.0f;
-    const float total_w = w_src + w_idr + w_snap + w_fs + gap * 3.0f;
+    const float w_fs   = ImGui::CalcTextSize(lbl_fs).x + 20.0f;
+    const float gap    = 6.0f;
+    const float total_w = w_vcam + w_grid + w_src + w_idr + w_snap + w_fs + gap * 5.0f;
 
     float bx = vp1.x - pad - total_w;
     const float by = vp0.y + pad;
+
+    if (draw_vcam_pill(dl, "##hud_vcam", ImVec2(bx, by), btn_h,
+                       st_tile.vcam_enabled, st_tile.vcam_readers, st_tile.vcam_device_name,
+                       state.lang)) {
+        if (cbs.on_toggle_solo_vcam) cbs.on_toggle_solo_vcam();
+    }
+    bx += w_vcam + gap;
 
     auto hud_btn = [&](const char* id, const char* label, float w, bool chevron = false) -> bool {
         const ImVec2 a(bx, by);
@@ -795,6 +989,14 @@ void render_overlay_hud(AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioPal
         return clk;
     };
 
+    if (hud_btn("##hud_grid3x3", lbl_grid, w_grid)) {
+        if (cbs.on_set_view_mode) {
+            const MonitorViewMode gm = is_grid_view_mode(state.preferred_grid_mode)
+                                           ? state.preferred_grid_mode
+                                           : MonitorViewMode::Grid3x3;
+            cbs.on_set_view_mode(gm);
+        }
+    }
     if (hud_btn("##hud_src", lbl_src, w_src, true)) {
         ImGui::OpenPopup("##hud_src_popup");
     }
@@ -809,7 +1011,6 @@ void render_overlay_hud(AppState& state, ImVec2 vp0, ImVec2 vp1, const StudioPal
     }
     if (fonts.small) ImGui::PopFont();
 
-    // Instant source switcher popover right on top of the Monitor viewport
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
     if (ImGui::BeginPopup("##hud_src_popup")) {
         if (state.sources.empty()) {
@@ -864,20 +1065,17 @@ void render_empty_state_card(AppState& state, ImVec2 vp0, ImVec2 vp1, const Stud
     ImGui::SetCursorScreenPos(ImVec2(cp0.x + 22.0f, cp0.y + 20.0f));
     ImGui::BeginGroup();
 
-    // Status pill centered
     const float pulse = 0.65f + 0.35f * std::sin(float(ImGui::GetTime()) * 3.5f);
     const ImVec2 dot_c(cp0.x + card_w * 0.5f, cp0.y + 28.0f);
     dl->AddCircleFilled(dot_c, 9.0f, with_alpha(dot_col, 0.20f * pulse), 20);
     dl->AddCircleFilled(dot_c, 4.5f, to_u32(dot_col), 16);
 
-    // Title
     if (fonts.medium) ImGui::PushFont(fonts.medium);
     const ImVec2 tsz = ImGui::CalcTextSize(title);
     dl->AddText(ImVec2(cp0.x + (card_w - tsz.x) * 0.5f, cp0.y + 46.0f),
                 to_u32(pal.text_primary), title);
     if (fonts.medium) ImGui::PopFont();
 
-    // Subtitle wrapped cleanly
     if (fonts.small) ImGui::PushFont(fonts.small);
     ImGui::SetCursorScreenPos(ImVec2(cp0.x + 28.0f, cp0.y + 72.0f));
     ImGui::PushTextWrapPos(cp1.x - 28.0f);
@@ -885,7 +1083,6 @@ void render_empty_state_card(AppState& state, ImVec2 vp0, ImVec2 vp1, const Stud
     ImGui::PopTextWrapPos();
     if (fonts.small) ImGui::PopFont();
 
-    // QR Code + endpoint pill when there's vertical space
     if (card_h >= 270.0f && !state.qr_uri.empty()) {
         const float qr_px = std::min(126.0f, card_h - 170.0f);
         ImGui::SetCursorScreenPos(ImVec2(cp0.x + (card_w - qr_px) * 0.5f, cp0.y + 112.0f));
@@ -902,7 +1099,6 @@ void render_empty_state_card(AppState& state, ImVec2 vp0, ImVec2 vp1, const Stud
         if (fonts.small) ImGui::PopFont();
     }
 
-    // Action buttons at bottom of empty card
     const float btn_y = cp1.y - 46.0f;
     const char* primary_lbl = (st == LVM_STATE_SIGNAL_LOST) ? tr(state.lang, Str::BtnRequestIdr)
                                                             : tr(state.lang, Str::BtnOpenSources);
@@ -929,22 +1125,23 @@ void render_empty_state_card(AppState& state, ImVec2 vp0, ImVec2 vp1, const Stud
 }  // namespace
 
 void render_monitor_view(AppState& state, const VideoTexture& video_tex,
-                         const std::array<const VideoTexture*, 4>& quad_textures,
+                         const std::array<const VideoTexture*, kMaxGridSlots>& grid_textures,
                          uint64_t now_ms, const StudioPalette& pal, const StudioFonts& fonts,
                          const MonitorViewCallbacks& cbs) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    bool any_quad_frame = false;
-    for (const VideoTexture* qt : quad_textures) {
-        if (qt && qt->has_frame()) any_quad_frame = true;
+    bool any_grid_frame = false;
+    for (const VideoTexture* gt : grid_textures) {
+        if (gt && gt->has_frame()) any_grid_frame = true;
     }
-    const bool any_live = video_tex.has_frame() || any_quad_frame;
+    const bool any_live = video_tex.has_frame() || any_grid_frame;
     const bool any_popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    const bool mouse_idle_hide = state.ullc_active && any_live && !state.hud_pinned && !any_popup_open &&
-                                 (now_ms > state.last_mouse_move_ms + 2500ull);
+    const bool grid_mode = is_grid_view_mode(state.view_mode);
+    const bool mouse_idle_hide = (state.ullc_active || grid_mode) && any_live && !state.hud_pinned &&
+                                 !any_popup_open && (now_ms > state.last_mouse_move_ms + 2500ull);
     const bool edge_to_edge = state.fullscreen || mouse_idle_hide;
     const float pad_x = edge_to_edge ? 0.0f : 20.0f;
     const float pad_y = edge_to_edge ? 0.0f : 14.0f;
-    const float dock_h = (edge_to_edge || state.ullc_active) ? 0.0f : 66.0f;
+    const float dock_h = (edge_to_edge || state.ullc_active || grid_mode) ? 0.0f : 66.0f;
     const float gap_y = (dock_h > 0.0f) ? 12.0f : 0.0f;
 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -961,39 +1158,32 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         dl->AddRect(vp0, vp1, to_u32(pal.border), vp_round);
     }
 
-    // Track hover & double-click for Fullscreen toggle
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const bool vp_hovered = (mouse.x >= vp0.x && mouse.x <= vp1.x && mouse.y >= vp0.y && mouse.y <= vp1.y);
-    // Render GPU video frame (aspect-preserving, zero-tear) — Solo or 2x2 Quad Multiview!
-    // A persisted 2x2 view never blacks out a legacy (non-ULLC) LVSP stream.
-    const bool quad_mode = (state.view_mode == MonitorViewMode::Quad2x2) &&
-                           (state.ullc_active || !state.ullc_cameras.empty() || !video_tex.has_frame());
-    const bool show_video = quad_mode
+    const bool show_video = grid_mode
                                 ? true
                                 : (video_tex.has_frame() &&
                                    (state.telemetry.state == LVM_STATE_STREAMING ||
                                     state.telemetry.state == LVM_STATE_SIGNAL_LOST ||
                                     state.telemetry.state == LVM_STATE_SWITCHING));
 
-    // Floating top bar visibility is decided up front so the 2x2 tiles can ignore clicks underneath it.
     const bool recent_mouse = (now_ms <= state.last_mouse_move_ms + 2500ull);
-    const bool ullc_bar_mode = state.ullc_active || !state.ullc_cameras.empty() || quad_mode;
+    const bool ullc_bar_mode = state.ullc_active || !state.ullc_cameras.empty() || grid_mode;
     const bool topbar_visible = ullc_bar_mode &&
                                 (state.hud_pinned || any_popup_open || recent_mouse || !show_video);
-    s_quad_block_active = topbar_visible;
-    s_quad_block_rect = ImVec4(vp0.x + 14.0f, vp0.y + 14.0f, vp1.x - 14.0f, vp0.y + 52.0f);
+    s_grid_block_active = topbar_visible;
+    s_grid_block_rect = ImVec4(vp0.x + 14.0f, vp0.y + 14.0f, vp1.x - 14.0f, vp0.y + 52.0f);
     const bool topbar_hovered = topbar_visible &&
-                                mouse.x >= s_quad_block_rect.x && mouse.x <= s_quad_block_rect.z &&
-                                mouse.y >= s_quad_block_rect.y && mouse.y <= s_quad_block_rect.w;
+                                mouse.x >= s_grid_block_rect.x && mouse.x <= s_grid_block_rect.z &&
+                                mouse.y >= s_grid_block_rect.y && mouse.y <= s_grid_block_rect.w;
 
-    // Double-click toggles Fullscreen only on the bare video surface (never through popups or the top bar).
     if (vp_hovered && ImGui::IsWindowHovered() && !any_popup_open && !topbar_hovered &&
-        ImGui::IsMouseDoubleClicked(0) && !ImGui::IsAnyItemHovered() && !quad_mode) {
+        ImGui::IsMouseDoubleClicked(0) && !ImGui::IsAnyItemHovered() && !grid_mode) {
         if (cbs.on_toggle_fullscreen) cbs.on_toggle_fullscreen();
     }
 
-    if (quad_mode) {
-        render_quad_multiview(state, quad_textures, vp0, vp1, pal, fonts, cbs);
+    if (grid_mode) {
+        render_grid_multiview(state, grid_textures, vp0, vp1, pal, fonts, cbs);
     } else if (show_video) {
         const ImVec4 r = fit_aspect(ImVec2(vp0.x + 2.0f, vp0.y + 2.0f),
                                     ImVec2(vp1.x - 2.0f, vp1.y - 2.0f),
@@ -1009,8 +1199,7 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         render_empty_state_card(state, vp0, vp1, pal, fonts, cbs);
     }
 
-    // Gate M5.2 Section 4.3: Thin Tally border glow in Solo mode (Red = Program ON AIR, Green = Preview)
-    if (!quad_mode && state.ullc_active && show_video) {
+    if (!grid_mode && state.ullc_active && show_video) {
         if (state.ullc_tally_state == 2) {
             dl->AddRect(ImVec2(vp0.x + 1.0f, vp0.y + 1.0f), ImVec2(vp1.x - 1.0f, vp1.y - 1.0f),
                         IM_COL32(239, 68, 68, 235), vp_round, 0, 2.5f);
@@ -1020,18 +1209,15 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         }
     }
 
-    // Gate M9: Auto-diagnostics banners (UDP Firewall/AP Isolation, iGPU with dGPU, QWAVE stopped)
     render_diagnostics_banners(state, vp0, vp1, fonts);
 
-    // Show rounded semi-transparent top bar (auto-hides after 2.5 s mouse idle, never while a popup is open)
-    const bool popup_open = any_popup_open;
     if (ullc_bar_mode) {
         if (topbar_visible) {
             render_ullc_floating_top_bar(state, vp0, vp1, pal, fonts, cbs);
         }
     } else {
         const bool show_hud =
-            show_video && (state.hud_pinned || popup_open || (vp_hovered && (!state.fullscreen || recent_mouse)));
+            show_video && (state.hud_pinned || any_popup_open || (vp_hovered && (!state.fullscreen || recent_mouse)));
         if (show_hud) {
             render_overlay_hud(state, vp0, vp1, pal, fonts, cbs);
         }
@@ -1043,7 +1229,7 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         return;
     }
 
-    // ---- Compact Bottom Control Dock (Quick Source Switcher + Stereo Audio Monitor) ----
+    // ---- Compact Bottom Control Dock (Quick Source Switcher 1..9 + Stereo Audio Monitor) ----
     const ImVec2 dk0(vp0.x, vp1.y + gap_y);
     ImGui::SetCursorScreenPos(dk0);
     if (begin_studio_card("##monitor_dock", ImVec2(vp_w, dock_h), pal, 14.0f, 14.0f)) {
@@ -1052,7 +1238,6 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         const float right_start_x = std::max(dk0.x + 280.0f, dk0.x + vp_w - audio_block_w - 14.0f);
         const float max_src_x = right_start_x - 32.0f;
 
-        // Left side: Quick source pills (1..9), precisely centered on inner_cy
         float lx = dk0.x + 14.0f;
         if (fonts.small) ImGui::PushFont(fonts.small);
         const char* qlabel = tr(state.lang, Str::QuickSourcesLabel);
@@ -1084,14 +1269,12 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
             }
         }
 
-        // Right side: Stereo VU + Volume Slider + Mute + IDR / Snapshot (all centered on inner_cy)
         ImDrawList* ddl = ImGui::GetWindowDrawList();
         ddl->AddLine(ImVec2(right_start_x - 14.0f, dk0.y + 12.0f),
                      ImVec2(right_start_x - 14.0f, dk0.y + dock_h - 12.0f),
                      to_u32(pal.border_subtle), 1.0f);
 
         float rx = right_start_x;
-        // Speaker mute button (28x28)
         {
             const ImVec2 sp(rx, inner_cy - 14.0f);
             ImGui::SetCursorScreenPos(sp);
@@ -1110,7 +1293,6 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
             rx += 28.0f + 10.0f;
         }
 
-        // Volume slider (86x22)
         ImGui::SetCursorScreenPos(ImVec2(rx, inner_cy - 11.0f));
         float vol = state.config.audio_volume;
         if (studio_slider_float("##dock_vol", &vol, 0.0f, 1.5f, pal, 86.0f)) {
@@ -1118,14 +1300,12 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
         }
         rx += 86.0f + 10.0f;
 
-        // Compact Stereo VU (72x12)
         ImGui::SetCursorScreenPos(ImVec2(rx, inner_cy - 6.0f));
         const float pl = state.config.audio_muted ? -120.0f : state.telemetry.audio_peak_l_dbfs;
         const float pr = state.config.audio_muted ? -120.0f : state.telemetry.audio_peak_r_dbfs;
         studio_vu_bar_horizontal(pl, pr, 72.0f, 12.0f, pal);
         rx += 72.0f + 12.0f;
 
-        // IDR + Snapshot buttons (28 high)
         ImGui::SetCursorScreenPos(ImVec2(rx, inner_cy - 14.0f));
         if (studio_secondary_button("##dock_idr", "IDR", pal, 28.0f, 48.0f)) {
             if (cbs.on_request_idr) cbs.on_request_idr();

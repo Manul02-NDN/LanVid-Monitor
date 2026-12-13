@@ -156,6 +156,17 @@ enum class Str {
     ToastSettingsApplied,
     ToastRestartFailed,
     ToastCountersReset,
+    ToastGrid3x3,
+    ToastGrid2x2,
+    ToastSlotAssigned,
+    ToastVCamEnabled,
+    ToastVCamDisabled,
+    BtnGrid3x3,
+    BtnGrid2x2,
+    BtnSoloView,
+    TipVCamOff,
+    TipVCamReady,
+    TipVCamLive,
 
     Count
 };

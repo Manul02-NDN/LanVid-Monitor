@@ -38,28 +38,33 @@ MonitorApp::~MonitorApp() { shutdown(); }
 const VideoTexture& MonitorApp::active_display_video_texture() const noexcept {
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     if (ullc_engine_) return video_tex_;
-    if (state_.view_mode == MonitorViewMode::Solo &&
-        state_.solo_tile_index >= 0 && state_.solo_tile_index < 4 &&
-        quad_slots_[size_t(state_.solo_tile_index)].engine) {
-        return quad_tex_[size_t(state_.solo_tile_index)];
-    }
-    for (size_t i = 0; i < 4; ++i) {
-        if (quad_slots_[i].engine) return quad_tex_[i];
-    }
 #endif
+    if (state_.solo_tile_index >= 0 && size_t(state_.solo_tile_index) < kMaxGridSlots) {
+        const auto& sl = grid_slots_[size_t(state_.solo_tile_index)];
+        const bool slot_live =
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+            (sl.engine != nullptr) ||
+#endif
+            sl.active_lvsp;
+        if (slot_live && grid_tex_[size_t(state_.solo_tile_index)].has_frame()) {
+            return grid_tex_[size_t(state_.solo_tile_index)];
+        }
+    }
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (grid_tex_[i].has_frame()) return grid_tex_[i];
+    }
     return video_tex_;
 }
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
 ullc::UllcD3d11ReceiverEngine* MonitorApp::active_display_ullc_engine() const noexcept {
     if (ullc_engine_) return ullc_engine_.get();
-    if (state_.view_mode == MonitorViewMode::Solo &&
-        state_.solo_tile_index >= 0 && state_.solo_tile_index < 4 &&
-        quad_slots_[size_t(state_.solo_tile_index)].engine) {
-        return quad_slots_[size_t(state_.solo_tile_index)].engine.get();
+    if (state_.solo_tile_index >= 0 && size_t(state_.solo_tile_index) < kMaxGridSlots &&
+        grid_slots_[size_t(state_.solo_tile_index)].engine) {
+        return grid_slots_[size_t(state_.solo_tile_index)].engine.get();
     }
-    for (const auto& qs : quad_slots_) {
-        if (qs.engine) return qs.engine.get();
+    for (const auto& gs : grid_slots_) {
+        if (gs.engine) return gs.engine.get();
     }
     return nullptr;
 }
@@ -104,6 +109,21 @@ uint64_t qpc_now_ns() noexcept {
 }
 #endif
 
+const char* view_mode_to_pref_str(MonitorViewMode m) noexcept {
+    switch (m) {
+        case MonitorViewMode::Grid2x2: return "grid2x2";
+        case MonitorViewMode::Grid3x3: return "grid3x3";
+        case MonitorViewMode::Solo:
+        default:                       return "solo";
+    }
+}
+
+MonitorViewMode parse_view_mode_pref(const std::string& v) noexcept {
+    if (v == "grid3x3" || v == "3x3" || v == "quad") return MonitorViewMode::Grid3x3;
+    if (v == "grid2x2" || v == "2x2") return MonitorViewMode::Grid2x2;
+    return MonitorViewMode::Solo;
+}
+
 }  // namespace
 
 std::string MonitorApp::ui_prefs_path() const {
@@ -139,11 +159,19 @@ void MonitorApp::save_ui_prefs() const {
     out << "theme=" << (state_.theme == UiThemeMode::Light ? "light" : "dark") << "\n";
     out << "scale=" << state_.ui_scale << "\n";
     out << "hud_pinned=" << (state_.hud_pinned ? 1 : 0) << "\n";
-    out << "view_mode=" << (state_.view_mode == MonitorViewMode::Quad2x2 ? "quad" : "solo") << "\n";
+    out << "view_mode=" << view_mode_to_pref_str(state_.view_mode) << "\n";
+    out << "preferred_grid_mode=" << view_mode_to_pref_str(state_.preferred_grid_mode) << "\n";
+    out << "solo_tile_index=" << state_.solo_tile_index << "\n";
     out << "ullc_target_fps=" << state_.ullc_target_fps << "\n";
     out << "ullc_target_kbps=" << state_.ullc_target_kbps << "\n";
     if (!state_.selected_ullc_uuid.empty()) {
         out << "selected_ullc_uuid=" << state_.selected_ullc_uuid << "\n";
+    }
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        out << "vcam_enabled_" << i << "=" << (persisted_vcam_enabled_[i] ? 1 : 0) << "\n";
+        if (!state_.pinned_slot_keys[i].empty()) {
+            out << "slot_pin_" << i << "=" << state_.pinned_slot_keys[i] << "\n";
+        }
     }
 }
 
@@ -161,14 +189,32 @@ void MonitorApp::load_ui_prefs() {
         else if (k == "theme") state_.theme = (v == "light") ? UiThemeMode::Light : UiThemeMode::Dark;
         else if (k == "scale") state_.ui_scale = std::clamp(std::strtof(v.c_str(), nullptr), 0.75f, 1.50f);
         else if (k == "hud_pinned") state_.hud_pinned = (v == "1");
-        else if (k == "view_mode") state_.view_mode = (v == "quad") ? MonitorViewMode::Quad2x2 : MonitorViewMode::Solo;
-        else if (k == "selected_ullc_uuid") state_.selected_ullc_uuid = v;
-        else if (k == "ullc_target_fps") {
+        else if (k == "view_mode") {
+            state_.view_mode = parse_view_mode_pref(v);
+            if (is_grid_view_mode(state_.view_mode)) state_.preferred_grid_mode = state_.view_mode;
+        } else if (k == "preferred_grid_mode") {
+            const MonitorViewMode gm = parse_view_mode_pref(v);
+            if (is_grid_view_mode(gm)) state_.preferred_grid_mode = gm;
+        } else if (k == "solo_tile_index") {
+            state_.solo_tile_index = std::clamp(std::atoi(v.c_str()), 0, int(kMaxGridSlots) - 1);
+        } else if (k == "selected_ullc_uuid") {
+            state_.selected_ullc_uuid = v;
+        } else if (k == "ullc_target_fps") {
             const int f = std::atoi(v.c_str());
             state_.ullc_target_fps = (f == 24 || f == 25 || f == 30 || f == 50 || f == 60) ? f : 0;
         } else if (k == "ullc_target_kbps") {
             const int kb = std::atoi(v.c_str());
             state_.ullc_target_kbps = (kb >= 3000 && kb <= 80000) ? kb : 0;
+        } else if (k.rfind("vcam_enabled_", 0) == 0) {
+            const int idx = std::atoi(k.c_str() + std::strlen("vcam_enabled_"));
+            if (idx >= 0 && size_t(idx) < kMaxGridSlots) {
+                persisted_vcam_enabled_[size_t(idx)] = (v == "1");
+            }
+        } else if (k.rfind("slot_pin_", 0) == 0) {
+            const int idx = std::atoi(k.c_str() + std::strlen("slot_pin_"));
+            if (idx >= 0 && size_t(idx) < kMaxGridSlots) {
+                state_.pinned_slot_keys[size_t(idx)] = v;
+            }
         }
     }
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
@@ -178,6 +224,17 @@ void MonitorApp::load_ui_prefs() {
         coord_target_kbps_ = state_.ullc_target_kbps;
     }
 #endif
+}
+
+int MonitorApp::find_slot_for_camera_key(const std::string& cam_key) const noexcept {
+    if (cam_key.empty()) return -1;
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (grid_slots_[i].key == cam_key) return int(i);
+    }
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (state_.pinned_slot_keys[i] == cam_key) return int(i);
+    }
+    return -1;
 }
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
@@ -222,7 +279,7 @@ void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
     ullc_engine_ = std::make_unique<ullc::UllcD3d11ReceiverEngine>();
     ullc::UllcD3d11ReceiverConfig ucfg{};
     ucfg.stream_id = cam.stream_id;
-    ucfg.listen_port = 0;  // 51220..51235 pool if Primary, or attach to OBS's Local\LanVidUllcRing_<sid>
+    ucfg.listen_port = 0;
     ucfg.width = 1920;
     ucfg.visible_height = 1080;
     ucfg.obs_required_luid = d3d_adapter_luid_;
@@ -258,72 +315,84 @@ void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
     }
 }
 
-void MonitorApp::stop_quad_tile(int idx, bool allow_lvsp_stop) {
-    if (idx < 0 || idx >= 4) return;
-    auto& slot = quad_slots_[size_t(idx)];
+void MonitorApp::stop_grid_tile(int idx, bool allow_lvsp_stop) {
+    if (idx < 0 || size_t(idx) >= kMaxGridSlots) return;
+    const size_t si = size_t(idx);
+    auto& slot = grid_slots_[si];
     if (slot.engine) {
         const bool was_last = slot.engine->stop_and_check_last_consumer();
         slot.engine.reset();
         if (allow_lvsp_stop && was_last && slot.stream_id != 0 && !slot.ip.empty()) {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-            pending_stops_.push_back(PendingStopReq{slot.ip, uint16_t(slot.lvsp_port ? slot.lvsp_port : 5029u), slot.stream_id});
+            pending_stops_.push_back(PendingStopReq{
+                slot.ip, uint16_t(slot.lvsp_port ? slot.lvsp_port : 5029u), slot.stream_id});
         }
     }
-    quad_tex_[size_t(idx)].clear();
-    slot = QuadSlotRuntime{};
+    grid_tex_[si].clear();
+    slot = GridSlotRuntime{};
     {
         std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-        quad_coord_[size_t(idx)] = QuadSlotCoord{};
+        grid_coord_[si] = GridSlotCoord{};
     }
-    state_.quad_tiles[size_t(idx)] = QuadTileState{};
+    GridTileState empty{};
+    const auto vst = vcam_mgr_.slot_status(si);
+    empty.vcam_enabled     = vst.enabled;
+    empty.vcam_readers     = vst.active_readers;
+    empty.vcam_device_name = vst.friendly_name;
+    state_.grid_tiles[si]  = empty;
 }
 
 void MonitorApp::sync_monitor_tally_states() {
-    if (state_.view_mode == MonitorViewMode::Solo) {
-        if (ullc_engine_) {
-            ullc_engine_->set_obs_tally_state(2u);
-            for (auto& s : quad_slots_) {
-                if (s.engine) s.engine->set_obs_tally_state(1u);
-            }
-        } else {
-            const int si = std::clamp(state_.solo_tile_index, 0, 3);
-            for (int i = 0; i < 4; ++i) {
-                if (quad_slots_[size_t(i)].engine) {
-                    quad_slots_[size_t(i)].engine->set_obs_tally_state((i == si) ? 2u : 1u);
-                }
-            }
-        }
-    } else {
-        if (ullc_engine_) ullc_engine_->set_obs_tally_state(1u);
-        for (auto& s : quad_slots_) {
-            if (s.engine) s.engine->set_obs_tally_state(1u);
-        }
+    if (ullc_engine_) {
+        ullc_engine_->set_obs_tally_state(2u);
+    }
+    const int si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (!grid_slots_[i].engine) continue;
+        // Promote to ProgramOnAir (Studio HQ) when either:
+        //  1) Viewed full-screen in Solo mode, OR
+        //  2) Actively captured as a Virtual Camera by an external app (OBS / Zoom / Teams)!
+        const bool is_solo_focus = (state_.view_mode == MonitorViewMode::Solo && !ullc_engine_ && int(i) == si);
+        const bool is_vcam_live  = (vcam_mgr_.slot_status(i).active_readers > 0u);
+        grid_slots_[i].engine->set_obs_tally_state((is_solo_focus || is_vcam_live) ? 2u : 1u);
     }
 }
 
-void MonitorApp::stop_all_quad_tiles(bool allow_lvsp_stop) {
-    for (int i = 0; i < 4; ++i) {
-        stop_quad_tile(i, allow_lvsp_stop);
+void MonitorApp::stop_all_grid_tiles(bool allow_lvsp_stop) {
+    for (int i = 0; i < int(kMaxGridSlots); ++i) {
+        stop_grid_tile(i, allow_lvsp_stop);
     }
 }
 
-void MonitorApp::sync_quad_receivers() {
+void MonitorApp::sync_grid_receivers() {
     if (cli_pinned_ullc_) return;
-    // Collect discovered ULLC-capable cameras
+
+    // Collect discovered ULLC-capable cameras (skipping any camera manually stopped by user in Sources)
     std::vector<const DiscoveredUllcCamera*> discovered;
-    discovered.reserve(8);
+    discovered.reserve(16);
     for (const auto& c : state_.ullc_cameras) {
-        if (c.supports_ullc && c.stream_id != 0) {
-            discovered.push_back(&c);
-        }
+        if (!c.supports_ullc || c.stream_id == 0) continue;
+        const bool stopped = std::find(manually_stopped_keys_.begin(),
+                                       manually_stopped_keys_.end(),
+                                       c.uuid) != manually_stopped_keys_.end();
+        if (!stopped) discovered.push_back(&c);
     }
 
-    // 1. Preserve existing tile assignments so mDNS reply arrival order or a single missed broadcast
-    //    NEVER swaps tile numbers (1..4) or bounces a live stream with LVSP_ULLC_STOP!
-    std::array<const DiscoveredUllcCamera*, 4> assigned{nullptr, nullptr, nullptr, nullptr};
-    for (size_t i = 0; i < 4; ++i) {
-        auto& slot = quad_slots_[i];
+    // 1. Preserve live running tile assignments across transient mDNS jitter (~9.6 s grace)
+    std::array<const DiscoveredUllcCamera*, kMaxGridSlots> assigned{};
+    assigned.fill(nullptr);
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        auto& slot = grid_slots_[i];
         if (!slot.engine || slot.stream_id == 0) continue;
+
+        const bool stopped = std::find(manually_stopped_keys_.begin(),
+                                       manually_stopped_keys_.end(),
+                                       slot.uuid) != manually_stopped_keys_.end();
+        if (stopped) {
+            stop_grid_tile(int(i), true);
+            continue;
+        }
+
         const DiscoveredUllcCamera* match = nullptr;
         for (const auto* c : discovered) {
             if (c->stream_id == slot.stream_id) {
@@ -335,53 +404,82 @@ void MonitorApp::sync_quad_receivers() {
             slot.missed_disc_scans = 0;
             assigned[i] = match;
         } else if (++slot.missed_disc_scans < 6u) {
-            // Keep running tile alive across transient Wi-Fi mDNS broadcast loss (~9.6 s grace)
             continue;
         } else {
-            stop_quad_tile(int(i), true);
-            state_.quad_tiles[i] = QuadTileState{};
+            stop_grid_tile(int(i), true);
         }
     }
 
-    // 2. Place any newly discovered cameras into empty tile slots [0..3]
-    for (const auto* c : discovered) {
-        bool already_in_grid = false;
-        for (size_t i = 0; i < 4; ++i) {
-            if ((assigned[i] && assigned[i]->stream_id == c->stream_id) ||
-                (quad_slots_[i].engine && quad_slots_[i].stream_id == c->stream_id)) {
-                already_in_grid = true;
-                break;
+    // 2. Place newly discovered cameras:
+    //    Pass A: honor persisted slot pinning (`state_.pinned_slot_keys[0..8]`) so cameras never swap slots across reboots!
+    auto is_already_placed = [&](uint16_t sid) {
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if ((assigned[i] && assigned[i]->stream_id == sid) ||
+                (grid_slots_[i].engine && grid_slots_[i].stream_id == sid)) {
+                return true;
             }
         }
-        if (already_in_grid) continue;
-        for (size_t i = 0; i < 4; ++i) {
-            if (!assigned[i] && !quad_slots_[i].engine) {
+        return false;
+    };
+
+    bool pins_changed = false;
+    for (const auto* c : discovered) {
+        if (is_already_placed(c->stream_id)) continue;
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if (state_.pinned_slot_keys[i] == c->uuid &&
+                !assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].active_lvsp) {
                 assigned[i] = c;
                 break;
             }
         }
     }
 
-    // 3. Start or refresh each tile [0..3]
-    for (size_t i = 0; i < 4; ++i) {
-        auto& slot = quad_slots_[i];
-        if (!assigned[i]) {
-            if (!slot.engine) state_.quad_tiles[i] = QuadTileState{};
-            continue;
+    //    Pass B: assign remaining new cameras to first free unpinned slot (fallback: free slot whose pin is offline)
+    for (const auto* c : discovered) {
+        if (is_already_placed(c->stream_id)) continue;
+        int chosen = -1;
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if (!assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].active_lvsp &&
+                state_.pinned_slot_keys[i].empty()) {
+                chosen = int(i);
+                break;
+            }
         }
+        if (chosen < 0) {
+            for (size_t i = 0; i < kMaxGridSlots; ++i) {
+                if (!assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].active_lvsp) {
+                    chosen = int(i);
+                    break;
+                }
+            }
+        }
+        if (chosen >= 0) {
+            assigned[size_t(chosen)] = c;
+            if (state_.pinned_slot_keys[size_t(chosen)].empty()) {
+                state_.pinned_slot_keys[size_t(chosen)] = c->uuid;
+                pins_changed = true;
+            }
+        }
+    }
+
+    // 3. Start or refresh each ULLC tile [0..8]
+    const uint32_t worker_threads = (discovered.size() >= 5u) ? 2u : 4u;
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        auto& slot = grid_slots_[i];
+        if (!assigned[i]) continue;
+
         const DiscoveredUllcCamera& cam = *assigned[i];
         if (slot.engine && slot.stream_id == cam.stream_id) {
-            slot.ip = cam.ip;
+            slot.ip        = cam.ip;
             slot.lvsp_port = cam.lvsp_port ? cam.lvsp_port : 5029;
-            slot.name = cam.name;
-            slot.os = cam.os;
+            slot.name      = cam.name;
+            slot.os        = cam.os;
             continue;
         }
         if (slot.engine) {
-            stop_quad_tile(int(i), true);
+            stop_grid_tile(int(i), true);
         }
 
-        // Reuse existing Solo engine if same stream_id (0 ms handoff, 0 duplicate traffic)
         if (ullc_engine_ && ullc_stream_id_ == cam.stream_id) {
             slot.engine = std::move(ullc_engine_);
             ullc_stream_id_ = 0;
@@ -397,41 +495,75 @@ void MonitorApp::sync_quad_receivers() {
         } else {
             slot.engine = std::make_unique<ullc::UllcD3d11ReceiverEngine>();
             ullc::UllcD3d11ReceiverConfig ucfg{};
-            ucfg.stream_id = cam.stream_id;
-            ucfg.listen_port = 0;
-            ucfg.width = 1920;
-            ucfg.visible_height = 1080;
-            ucfg.obs_required_luid = d3d_adapter_luid_;
-            ucfg.is_obs_host = false;
-            ucfg.compute_slot_hash = ullc_audit_hash_;
+            ucfg.stream_id           = cam.stream_id;
+            ucfg.listen_port         = 0;  // 51220..51235 pool (up to 16 simultaneous cameras)
+            ucfg.width               = 1920;
+            ucfg.visible_height      = 1080;
+            ucfg.obs_required_luid   = d3d_adapter_luid_;
+            ucfg.is_obs_host         = false;
+            ucfg.rans_worker_threads = worker_threads;
+            ucfg.compute_slot_hash   = ullc_audit_hash_;
             if (!slot.engine->start(ucfg)) {
                 slot.engine.reset();
                 continue;
             }
         }
 
-        slot.uuid = cam.uuid;
-        slot.name = cam.name;
-        slot.ip = cam.ip;
-        slot.os = cam.os;
-        slot.lvsp_port = cam.lvsp_port ? cam.lvsp_port : 5029;
-        slot.stream_id = cam.stream_id;
-        slot.fps_prev_seq = 0;
-        slot.fps_prev_ms = 0;
-        slot.measured_fps = 0.0;
+        slot.is_ullc       = true;
+        slot.active_lvsp   = false;
+        slot.key           = cam.uuid;
+        slot.uuid          = cam.uuid;
+        slot.lvsp_source_id.clear();
+        slot.name          = cam.name;
+        slot.ip            = cam.ip;
+        slot.os            = cam.os;
+        slot.codec         = "ULLC-HE";
+        slot.lvsp_port     = cam.lvsp_port ? cam.lvsp_port : 5029;
+        slot.stream_id     = cam.stream_id;
+        slot.fps_prev_seq  = 0;
+        slot.fps_prev_ms   = 0;
+        slot.measured_fps  = 0.0;
 
         const auto ust = slot.engine->stats();
         {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-            auto& qc = quad_coord_[i];
-            qc.stream_id = cam.stream_id;
-            qc.bound_port = ust.bound_udp_port;
-            qc.is_primary = ust.is_primary;
-            qc.rx_packets = ust.rx_packets;
-            qc.cam_ip = slot.ip;
-            qc.cam_lvsp_port = slot.lvsp_port;
+            auto& gc         = grid_coord_[i];
+            gc.stream_id     = cam.stream_id;
+            gc.bound_port    = ust.bound_udp_port;
+            gc.is_primary    = ust.is_primary;
+            gc.rx_packets    = ust.rx_packets;
+            gc.cam_ip        = slot.ip;
+            gc.cam_lvsp_port = slot.lvsp_port;
         }
     }
+
+    // If Solo tile is currently empty or user had a saved selected_ullc_uuid, point solo_tile_index to it
+    const int cur_si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+    if (!grid_slots_[size_t(cur_si)].engine && !grid_slots_[size_t(cur_si)].active_lvsp) {
+        int pick_idx = -1;
+        if (!state_.selected_ullc_uuid.empty()) {
+            for (size_t i = 0; i < kMaxGridSlots; ++i) {
+                if (grid_slots_[i].engine && grid_slots_[i].uuid == state_.selected_ullc_uuid) {
+                    pick_idx = int(i);
+                    break;
+                }
+            }
+        }
+        if (pick_idx < 0) {
+            for (size_t i = 0; i < kMaxGridSlots; ++i) {
+                if (grid_slots_[i].engine) {
+                    pick_idx = int(i);
+                    break;
+                }
+            }
+        }
+        if (pick_idx >= 0) {
+            state_.solo_tile_index    = pick_idx;
+            state_.selected_ullc_uuid = grid_slots_[size_t(pick_idx)].uuid;
+        }
+    }
+
+    if (pins_changed) save_ui_prefs();
     sync_monitor_tally_states();
 }
 
@@ -441,13 +573,14 @@ void MonitorApp::run_lvsp_discovery_worker() {
     std::string client_ip;
     bool prev_primary = false;
     uint64_t solo_applied_prof_rev = 0;
-    std::array<LvUllcPcClientHandle*, 4> quad_lvsp{};
-    std::array<uint16_t, 4> quad_client_sid{};
-    std::array<std::string, 4> quad_client_ip{};
-    std::array<bool, 4> quad_prev_primary{};
-    std::array<uint64_t, 4> quad_applied_prof_rev{};
-    std::array<std::chrono::steady_clock::time_point, 4> quad_last_conn{};
-    for (auto& tp : quad_last_conn) tp = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+
+    std::array<LvUllcPcClientHandle*, kMaxGridSlots> grid_lvsp{};
+    std::array<uint16_t, kMaxGridSlots> grid_client_sid{};
+    std::array<std::string, kMaxGridSlots> grid_client_ip{};
+    std::array<bool, kMaxGridSlots> grid_prev_primary{};
+    std::array<uint64_t, kMaxGridSlots> grid_applied_prof_rev{};
+    std::array<std::chrono::steady_clock::time_point, kMaxGridSlots> grid_last_conn{};
+    for (auto& tp : grid_last_conn) tp = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     auto last_disc = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     auto last_conn = std::chrono::steady_clock::now() - std::chrono::seconds(5);
 
@@ -487,10 +620,25 @@ void MonitorApp::run_lvsp_discovery_worker() {
             cur_audio_port = coord_audio_port_ ? coord_audio_port_ : 5006u;
             cur_pinned_ip = coord_pinned_ip_;
         }
-        const uint32_t eff_on_air_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : 40000u;
-        const uint32_t eff_pvw_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : 15000u;
-        const uint8_t eff_auto_tally = (cur_target_kbps == 0) ? 1u : 0u;
-        const uint32_t eff_fps_u32 = (cur_target_fps >= 15 && cur_target_fps <= 60) ? uint32_t(cur_target_fps) : 0u;
+
+        std::array<GridSlotCoord, kMaxGridSlots> gsnap{};
+        {
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            gsnap = grid_coord_;
+        }
+        size_t active_ullc_count = 0;
+        for (const auto& gc : gsnap) {
+            if (gc.stream_id != 0) ++active_ullc_count;
+        }
+        // Smart Wi-Fi Multiview Preview budget: when 5..9 cameras share one Wi-Fi AP in Auto Tally mode,
+        // scale background Preview tiles to 8..10 Mbps while keeping Solo / VCAM LIVE (PGM) at crisp 35..40 Mbps!
+        const uint32_t default_on_air_kbps = (active_ullc_count >= 6u) ? 32000u : 40000u;
+        const uint32_t default_pvw_kbps    = (active_ullc_count >= 7u) ? 8000u
+                                           : (active_ullc_count >= 5u) ? 10000u : 15000u;
+        const uint32_t eff_on_air_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : default_on_air_kbps;
+        const uint32_t eff_pvw_kbps    = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : default_pvw_kbps;
+        const uint8_t eff_auto_tally   = (cur_target_kbps == 0) ? 1u : 0u;
+        const uint32_t eff_fps_u32     = (cur_target_fps >= 15 && cur_target_fps <= 60) ? uint32_t(cur_target_fps) : 0u;
 
         for (const auto& s : stops) {
             if (!s.ip.empty() && s.stream_id != 0) {
@@ -530,10 +678,10 @@ void MonitorApp::run_lvsp_discovery_worker() {
                     sent_over_open_lvsp = (lv_ullc_pc_client_send_camera_ctrl(lvsp_client, &wcmd) == 0);
                 }
                 if (!sent_over_open_lvsp) {
-                    for (size_t qi = 0; qi < 4; ++qi) {
-                        if (quad_lvsp[qi] && quad_client_ip[qi] == cc.ip &&
-                            (cc.stream_id == 0 || quad_client_sid[qi] == cc.stream_id)) {
-                            if (lv_ullc_pc_client_send_camera_ctrl(quad_lvsp[qi], &wcmd) == 0) {
+                    for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+                        if (grid_lvsp[qi] && grid_client_ip[qi] == cc.ip &&
+                            (cc.stream_id == 0 || grid_client_sid[qi] == cc.stream_id)) {
+                            if (lv_ullc_pc_client_send_camera_ctrl(grid_lvsp[qi], &wcmd) == 0) {
                                 sent_over_open_lvsp = true;
                                 break;
                             }
@@ -546,7 +694,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
             }
         }
 
-        // 2. Periodic mDNS (`_lanvid._tcp`) + UDP camera discovery
+        // 2. Periodic mDNS (`_lanvid._tcp`) + UDP camera discovery (up to 16 cameras)
         if (force_discover_.exchange(false, std::memory_order_acq_rel) ||
             (now - last_disc) >= std::chrono::milliseconds(1600)) {
             last_disc = now;
@@ -599,7 +747,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
             worker_discovered_ = std::move(cams);
         }
 
-        // 3. Primary vs Secondary LVSP Control Coordination
+        // 3. Dedicated CLI-pinned Primary vs Secondary LVSP Control Coordination
         if (cur_sid == 0 || !cur_primary || cur_ip.empty() || cur_port == 0) {
             if (lvsp_client) {
                 lv_ullc_pc_client_destroy(lvsp_client);
@@ -638,7 +786,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.on_air_kbps = eff_on_air_kbps;
                         scmd.preview_kbps = eff_pvw_kbps;
                         scmd.auto_tally_bitrate = eff_auto_tally;
-                        scmd.initial_tally = 2;  // Standalone Monitor Solo defaults to crisp On-Air Studio HQ
+                        scmd.initial_tally = 2;
 
                         LV_UllcStartAck ack{};
                         if (lv_ullc_pc_client_send_start(lvsp_client, &scmd, &ack, 800) == 0 && ack.status == 0) {
@@ -703,48 +851,78 @@ void MonitorApp::run_lvsp_discovery_worker() {
             }
         }
 
-        // 4. Gate M9: Per-tile LVSP Primary Control for 2x2 Quad Multiview (strictly when tile is Primary!)
-        std::array<QuadSlotCoord, 4> qsnap{};
+        // 4. Unified 9-Slot LVSP Primary Control (preserves open TCP handles seamlessly if user swaps slot numbers!)
         {
-            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-            qsnap = quad_coord_;
-        }
-        for (size_t qi = 0; qi < 4; ++qi) {
-            const auto& qc = qsnap[qi];
-            auto*& qcli = quad_lvsp[qi];
-            if (qc.stream_id == 0 || !qc.is_primary || qc.cam_ip.empty() || qc.bound_port == 0) {
-                if (qcli) {
-                    lv_ullc_pc_client_destroy(qcli);
-                    qcli = nullptr;
+            std::array<LvUllcPcClientHandle*, kMaxGridSlots> next_lvsp{};
+            std::array<uint16_t, kMaxGridSlots> next_sid{};
+            std::array<std::string, kMaxGridSlots> next_ip{};
+            std::array<bool, kMaxGridSlots> next_prev_pri{};
+            std::array<uint64_t, kMaxGridSlots> next_prof_rev{};
+            std::array<std::chrono::steady_clock::time_point, kMaxGridSlots> next_conn = grid_last_conn;
+            std::array<bool, kMaxGridSlots> claimed{};
+            claimed.fill(false);
+
+            for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+                const auto& gc = gsnap[qi];
+                next_prev_pri[qi] = grid_prev_primary[qi];
+                if (gc.stream_id == 0 || !gc.is_primary || gc.cam_ip.empty() || gc.bound_port == 0) {
+                    continue;
                 }
-                quad_client_sid[qi] = 0;
-                quad_client_ip[qi].clear();
-                quad_prev_primary[qi] = qc.is_primary;
+                for (size_t old_i = 0; old_i < kMaxGridSlots; ++old_i) {
+                    if (!claimed[old_i] && grid_lvsp[old_i] != nullptr &&
+                        grid_client_sid[old_i] == gc.stream_id && grid_client_ip[old_i] == gc.cam_ip) {
+                        claimed[old_i]    = true;
+                        next_lvsp[qi]     = grid_lvsp[old_i];
+                        next_sid[qi]      = grid_client_sid[old_i];
+                        next_ip[qi]       = grid_client_ip[old_i];
+                        next_prev_pri[qi] = grid_prev_primary[old_i];
+                        next_prof_rev[qi] = grid_applied_prof_rev[old_i];
+                        next_conn[qi]     = grid_last_conn[old_i];
+                        break;
+                    }
+                }
+            }
+            for (size_t old_i = 0; old_i < kMaxGridSlots; ++old_i) {
+                if (!claimed[old_i] && grid_lvsp[old_i] != nullptr) {
+                    lv_ullc_pc_client_destroy(grid_lvsp[old_i]);
+                    grid_lvsp[old_i] = nullptr;
+                }
+            }
+            grid_lvsp             = next_lvsp;
+            grid_client_sid       = next_sid;
+            grid_client_ip        = next_ip;
+            grid_prev_primary     = next_prev_pri;
+            grid_applied_prof_rev = next_prof_rev;
+            grid_last_conn        = next_conn;
+        }
+
+        for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+            const auto& gc = gsnap[qi];
+            auto*& qcli = grid_lvsp[qi];
+            if (gc.stream_id == 0 || !gc.is_primary || gc.cam_ip.empty() || gc.bound_port == 0) {
+                grid_prev_primary[qi] = gc.is_primary;
                 std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-                quad_coord_[qi].lvsp_connected = false;
+                grid_coord_[qi].lvsp_connected = false;
                 continue;
             }
-            if (qcli && (quad_client_sid[qi] != qc.stream_id || quad_client_ip[qi] != qc.cam_ip)) {
-                lv_ullc_pc_client_destroy(qcli);
-                qcli = nullptr;
-            }
-            const bool q_failover = (!quad_prev_primary[qi] && qc.rx_packets > 0);
-            quad_prev_primary[qi] = true;
 
-            if (!qcli && (now - quad_last_conn[qi]) >= std::chrono::milliseconds(800)) {
-                quad_last_conn[qi] = now;
+            const bool q_failover = (!grid_prev_primary[qi] && gc.rx_packets > 0);
+            grid_prev_primary[qi] = true;
+
+            if (!qcli && (now - grid_last_conn[qi]) >= std::chrono::milliseconds(700)) {
+                grid_last_conn[qi] = now;
                 qcli = lv_ullc_pc_client_create();
                 char routed_ip[48]{};
                 if (lv_ullc_pc_client_connect_and_get_routed_ip(
-                        qcli, qc.cam_ip.c_str(), qc.cam_lvsp_port ? qc.cam_lvsp_port : 5029,
+                        qcli, gc.cam_ip.c_str(), gc.cam_lvsp_port ? gc.cam_lvsp_port : 5029,
                         routed_ip, sizeof(routed_ip), 600) == 0) {
-                    quad_client_sid[qi] = qc.stream_id;
-                    quad_client_ip[qi] = qc.cam_ip;
+                    grid_client_sid[qi] = gc.stream_id;
+                    grid_client_ip[qi]  = gc.cam_ip;
                     if (!q_failover) {
                         LV_UllcStartCmd scmd{};
-                        scmd.stream_id = qc.stream_id;
+                        scmd.stream_id = gc.stream_id;
                         std::snprintf(scmd.rx_ipv4, sizeof(scmd.rx_ipv4), "%s", routed_ip);
-                        scmd.rx_udp_port = qc.bound_port;
+                        scmd.rx_udp_port = gc.bound_port;
                         scmd.rx_audio_port = cur_audio_port;
                         scmd.rx_intercom_port = 5022;
                         scmd.width = 1920;
@@ -753,26 +931,26 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.on_air_kbps = eff_on_air_kbps;
                         scmd.preview_kbps = eff_pvw_kbps;
                         scmd.auto_tally_bitrate = eff_auto_tally;
-                        scmd.initial_tally = 1;  // Quad Multiview standalone Primary defaults to Preview; Solo promotes via C(t)!
+                        scmd.initial_tally = 1;  // Solo / VCAM LIVE promotes immediately via C(t)!
 
                         LV_UllcStartAck ack{};
                         if (lv_ullc_pc_client_send_start(qcli, &scmd, &ack, 800) == 0 && ack.status == 0) {
-                            quad_applied_prof_rev[qi] = cur_prof_rev;
+                            grid_applied_prof_rev[qi] = cur_prof_rev;
                             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-                            quad_coord_[qi].epoch_id = ack.epoch_id ? ack.epoch_id : 1u;
-                            quad_coord_[qi].hal_p50_us = ack.t_hal_p50_us;
-                            quad_coord_[qi].ctrl_port = ack.canonical_ctrl_port;
-                            quad_coord_[qi].thermal_level = ack.thermal_level;
-                            quad_coord_[qi].has_epoch_update = true;
-                            quad_coord_[qi].lvsp_connected = true;
+                            grid_coord_[qi].epoch_id = ack.epoch_id ? ack.epoch_id : 1u;
+                            grid_coord_[qi].hal_p50_us = ack.t_hal_p50_us;
+                            grid_coord_[qi].ctrl_port = ack.canonical_ctrl_port;
+                            grid_coord_[qi].thermal_level = ack.thermal_level;
+                            grid_coord_[qi].has_epoch_update = true;
+                            grid_coord_[qi].lvsp_connected = true;
                         } else {
                             lv_ullc_pc_client_destroy(qcli);
                             qcli = nullptr;
                         }
                     } else {
-                        quad_applied_prof_rev[qi] = cur_prof_rev;
+                        grid_applied_prof_rev[qi] = cur_prof_rev;
                         std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-                        quad_coord_[qi].lvsp_connected = true;
+                        grid_coord_[qi].lvsp_connected = true;
                     }
                 } else {
                     lv_ullc_pc_client_destroy(qcli);
@@ -780,9 +958,9 @@ void MonitorApp::run_lvsp_discovery_worker() {
                 }
             }
 
-            if (qcli && quad_applied_prof_rev[qi] != cur_prof_rev) {
+            if (qcli && grid_applied_prof_rev[qi] != cur_prof_rev) {
                 LV_UllcReconfigCmd rcmd{};
-                rcmd.stream_id = qc.stream_id;
+                rcmd.stream_id = gc.stream_id;
                 rcmd.width = 0;
                 rcmd.height = 0;
                 rcmd.fps = eff_fps_u32;
@@ -790,7 +968,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
                 rcmd.preview_kbps = eff_pvw_kbps;
                 rcmd.auto_tally_bitrate = eff_auto_tally;
                 if (lv_ullc_pc_client_send_reconfig(qcli, &rcmd) == 0) {
-                    quad_applied_prof_rev[qi] = cur_prof_rev;
+                    grid_applied_prof_rev[qi] = cur_prof_rev;
                 }
             }
 
@@ -802,20 +980,20 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         uint8_t bpct = 255u, bchg = 0u;
                         const bool has_bat = (lv_ullc_unpack_battery(ep.reserved, &bpct, &bchg) != 0);
                         std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-                        quad_coord_[qi].epoch_id = ep.epoch_id;
-                        quad_coord_[qi].tx_frames = ep.tx_frames_sent;
-                        quad_coord_[qi].hal_p50_us = ep.t_hal_p50_us;
-                        quad_coord_[qi].thermal_level = ep.thermal_level;
+                        grid_coord_[qi].epoch_id = ep.epoch_id;
+                        grid_coord_[qi].tx_frames = ep.tx_frames_sent;
+                        grid_coord_[qi].hal_p50_us = ep.t_hal_p50_us;
+                        grid_coord_[qi].thermal_level = ep.thermal_level;
                         if (has_bat) {
-                            quad_coord_[qi].battery_pct = bpct;
-                            quad_coord_[qi].battery_charging = (bchg != 0u);
+                            grid_coord_[qi].battery_pct = bpct;
+                            grid_coord_[qi].battery_charging = (bchg != 0u);
                         }
-                        quad_coord_[qi].has_epoch_update = true;
+                        grid_coord_[qi].has_epoch_update = true;
                     } else if (pr < 0) {
                         lv_ullc_pc_client_destroy(qcli);
                         qcli = nullptr;
                         std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-                        quad_coord_[qi].lvsp_connected = false;
+                        grid_coord_[qi].lvsp_connected = false;
                         break;
                     } else {
                         break;
@@ -831,7 +1009,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
         lv_ullc_pc_client_destroy(lvsp_client);
         lvsp_client = nullptr;
     }
-    for (auto*& qcli : quad_lvsp) {
+    for (auto*& qcli : grid_lvsp) {
         if (qcli) {
             lv_ullc_pc_client_destroy(qcli);
             qcli = nullptr;
@@ -840,77 +1018,357 @@ void MonitorApp::run_lvsp_discovery_worker() {
 }
 #endif
 
+void MonitorApp::sync_lvsp_grid_slots() {
+    // Collect visible non-shadow online LVSP sources
+    std::vector<const LvmSourceInfo*> lvsp_online;
+    for (const auto& s : state_.sources) {
+        if (!s.online || is_shadowed_by_ullc_camera(s, state_.ullc_cameras)) continue;
+        lvsp_online.push_back(&s);
+    }
+
+    bool any_vcam_on = false;
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (vcam_mgr_.is_slot_enabled(i)) {
+            any_vcam_on = true;
+            break;
+        }
+    }
+    const bool need_parallel_lvsp = is_grid_view_mode(state_.view_mode) || any_vcam_on || (lvsp_online.size() > 1u);
+    (void)monitor_.set_multiview_enabled(need_parallel_lvsp);
+
+    // 1. Evict offline LVSP entries from grid_slots_[0..8]
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        auto& sl = grid_slots_[i];
+        if (!sl.active_lvsp) continue;
+        const LvmSourceInfo* match = nullptr;
+        for (const auto* s : lvsp_online) {
+            if (make_lvsp_camera_key(*s) == sl.key || sl.lvsp_source_id == s->source_id) {
+                match = s;
+                break;
+            }
+        }
+        if (!match) {
+            grid_tex_[i].clear();
+            sl = GridSlotRuntime{};
+        } else {
+            sl.lvsp_source_id = match->source_id;
+            sl.name           = format_source_display_name(*match);
+            sl.ip             = match->sender_ip;
+            sl.codec          = match->codec[0] ? match->codec : "LVSP";
+        }
+    }
+
+    // 2. Place newly online LVSP sources into pinned or first free grid_slots_[0..8]
+    bool pins_changed = false;
+    for (const auto* s : lvsp_online) {
+        const std::string skey = make_lvsp_camera_key(*s);
+        bool already = false;
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if (grid_slots_[i].active_lvsp && grid_slots_[i].key == skey) {
+                already = true;
+                break;
+            }
+        }
+        if (already) continue;
+
+        int chosen = -1;
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            const bool occupied =
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+                (grid_slots_[i].engine != nullptr) ||
+#endif
+                grid_slots_[i].active_lvsp;
+            if (!occupied && state_.pinned_slot_keys[i] == skey) {
+                chosen = int(i);
+                break;
+            }
+        }
+        if (chosen < 0) {
+            for (size_t i = 0; i < kMaxGridSlots; ++i) {
+                const bool occupied =
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+                    (grid_slots_[i].engine != nullptr) ||
+#endif
+                    grid_slots_[i].active_lvsp;
+                if (!occupied && state_.pinned_slot_keys[i].empty()) {
+                    chosen = int(i);
+                    break;
+                }
+            }
+        }
+        if (chosen < 0) {
+            for (size_t i = 0; i < kMaxGridSlots; ++i) {
+                const bool occupied =
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+                    (grid_slots_[i].engine != nullptr) ||
+#endif
+                    grid_slots_[i].active_lvsp;
+                if (!occupied) {
+                    chosen = int(i);
+                    break;
+                }
+            }
+        }
+        if (chosen >= 0) {
+            auto& sl          = grid_slots_[size_t(chosen)];
+            sl.is_ullc        = false;
+            sl.active_lvsp    = true;
+            sl.key            = skey;
+            sl.lvsp_source_id = s->source_id;
+            sl.name           = format_source_display_name(*s);
+            sl.ip             = s->sender_ip;
+            sl.codec          = s->codec[0] ? s->codec : "LVSP";
+            grid_tex_[size_t(chosen)].clear();
+            if (state_.pinned_slot_keys[size_t(chosen)].empty()) {
+                state_.pinned_slot_keys[size_t(chosen)] = skey;
+                pins_changed = true;
+            }
+        }
+    }
+    if (pins_changed) save_ui_prefs();
+}
+
 void MonitorApp::set_view_mode(MonitorViewMode mode, uint64_t now_ms) {
     if (state_.view_mode == mode) return;
     state_.view_mode = mode;
-#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
-    if (mode == MonitorViewMode::Quad2x2) {
-        sync_quad_receivers();
-    } else {
-        sync_monitor_tally_states();
+    if (is_grid_view_mode(mode)) {
+        state_.preferred_grid_mode = mode;
     }
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    sync_grid_receivers();
+    sync_monitor_tally_states();
 #endif
-    if (mode == MonitorViewMode::Quad2x2) {
-        state_.show_toast(state_.lang == UiLang::En ? "2×2 Quad Multiview" : "Режим сітки 2×2", now_ms);
+    sync_lvsp_grid_slots();
+    if (mode == MonitorViewMode::Grid3x3) {
+        state_.show_toast(tr(state_.lang, Str::ToastGrid3x3), now_ms);
+    } else if (mode == MonitorViewMode::Grid2x2) {
+        state_.show_toast(tr(state_.lang, Str::ToastGrid2x2), now_ms);
     }
     save_ui_prefs();
 }
 
-void MonitorApp::open_quad_tile_solo(int tile_idx, uint64_t now_ms) {
-    if (tile_idx < 0 || tile_idx >= 4) return;
+void MonitorApp::toggle_grid_solo(uint64_t now_ms) {
+    if (is_grid_view_mode(state_.view_mode)) {
+        set_view_mode(MonitorViewMode::Solo, now_ms);
+    } else {
+        const MonitorViewMode gm = is_grid_view_mode(state_.preferred_grid_mode)
+                                       ? state_.preferred_grid_mode
+                                       : MonitorViewMode::Grid3x3;
+        set_view_mode(gm, now_ms);
+    }
+}
+
+void MonitorApp::open_grid_tile_solo(int tile_idx, uint64_t now_ms) {
+    if (tile_idx < 0 || size_t(tile_idx) >= kMaxGridSlots) return;
+    const size_t ti = size_t(tile_idx);
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
-    if (quad_slots_[size_t(tile_idx)].engine) {
+    if (grid_slots_[ti].engine) {
         state_.solo_tile_index = tile_idx;
-        state_.selected_ullc_uuid = quad_slots_[size_t(tile_idx)].uuid;
+        state_.selected_ullc_uuid = grid_slots_[ti].uuid;
         state_.view_mode = MonitorViewMode::Solo;
-        if (!quad_slots_[size_t(tile_idx)].ip.empty()) {
-            monitor_.select_pinned_ip(quad_slots_[size_t(tile_idx)].ip);  // camera mic audio follows the Solo camera
+        if (!grid_slots_[ti].ip.empty()) {
+            monitor_.select_pinned_ip(grid_slots_[ti].ip);
         }
         sync_monitor_tally_states();
-        state_.show_toast(quad_slots_[size_t(tile_idx)].name, now_ms);
+        state_.show_toast(grid_slots_[ti].name, now_ms);
         save_ui_prefs();
         return;
     }
-    // An empty 2x2 slot stays empty: only fall back to the discovery list when no tile is assigned at all.
-    for (const auto& qs : quad_slots_) {
-        if (qs.engine) return;
-    }
 #endif
-    if (size_t(tile_idx) < state_.ullc_cameras.size()) {
+    if (grid_slots_[ti].active_lvsp && !grid_slots_[ti].lvsp_source_id.empty()) {
+        state_.solo_tile_index = tile_idx;
         state_.view_mode = MonitorViewMode::Solo;
-        select_ullc_camera(state_.ullc_cameras[size_t(tile_idx)].uuid, now_ms);
+        if (monitor_.select_source(grid_slots_[ti].lvsp_source_id) == LVM_OK) {
+            video_tex_.clear();
+        }
+        state_.show_toast(grid_slots_[ti].name, now_ms);
+        save_ui_prefs();
+        return;
+    }
+
+    // Empty grid slot stays empty if any tile in the 9-slot pool is active
+    for (const auto& gs : grid_slots_) {
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        if (gs.engine) return;
+#endif
+        if (gs.active_lvsp) return;
+    }
+    if (ti < state_.ullc_cameras.size()) {
+        state_.view_mode = MonitorViewMode::Solo;
+        select_ullc_camera(state_.ullc_cameras[ti].uuid, now_ms);
     }
 }
 
 void MonitorApp::select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms) {
+    if (cam_uuid.empty()) return;
+    // Un-stop if user previously turned this camera OFF in Sources
+    manually_stopped_keys_.erase(
+        std::remove(manually_stopped_keys_.begin(), manually_stopped_keys_.end(), cam_uuid),
+        manually_stopped_keys_.end());
     state_.selected_ullc_uuid = cam_uuid;
+
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
-    // If this camera is already live in a Quad slot, switch to it instantaneously (0 ms, 0 reconnect)!
-    for (int i = 0; i < 4; ++i) {
-        if (quad_slots_[size_t(i)].engine && quad_slots_[size_t(i)].uuid == cam_uuid) {
-            state_.solo_tile_index = i;
+    sync_grid_receivers();
+    // Switch instantaneously inside the 9-slot pool (0 ms, 0 reconnect, NEVER stops other streams or Virtual Cameras!)
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (grid_slots_[i].engine && grid_slots_[i].uuid == cam_uuid) {
+            state_.solo_tile_index = int(i);
             state_.view_mode = MonitorViewMode::Solo;
-            if (!quad_slots_[size_t(i)].ip.empty()) monitor_.select_pinned_ip(quad_slots_[size_t(i)].ip);
+            if (!grid_slots_[i].ip.empty()) monitor_.select_pinned_ip(grid_slots_[i].ip);
             sync_monitor_tally_states();
             save_ui_prefs();
-            state_.show_toast(quad_slots_[size_t(i)].name + " (" + quad_slots_[size_t(i)].ip + ")", now_ms);
-            return;
-        }
-    }
-    for (const auto& c : state_.ullc_cameras) {
-        if (c.uuid == cam_uuid && c.supports_ullc) {
-            state_.view_mode = MonitorViewMode::Solo;
-            stop_all_quad_tiles(true);
-            start_ullc_for_camera(c);
-            if (!c.ip.empty()) monitor_.select_pinned_ip(c.ip);  // camera mic audio follows the Solo camera
-            save_ui_prefs();
-            state_.show_toast(c.name + " (" + c.ip + ")", now_ms);
+            state_.show_toast(grid_slots_[i].name + " (" + grid_slots_[i].ip + ")", now_ms);
             return;
         }
     }
 #else
     (void)now_ms;
 #endif
+}
+
+void MonitorApp::select_lvsp_source_in_pool(const std::string& source_id, uint64_t now_ms) {
+    if (monitor_.select_source(source_id) == LVM_OK) {
+        video_tex_.clear();
+        sync_lvsp_grid_slots();
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if (grid_slots_[i].active_lvsp && grid_slots_[i].lvsp_source_id == source_id) {
+                state_.solo_tile_index = int(i);
+                break;
+            }
+        }
+        state_.view_mode = MonitorViewMode::Solo;
+        save_ui_prefs();
+        state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
+    }
+}
+
+void MonitorApp::stop_ullc_camera_by_uuid(const std::string& cam_uuid, uint64_t now_ms) {
+    if (cam_uuid.empty()) return;
+    if (std::find(manually_stopped_keys_.begin(), manually_stopped_keys_.end(), cam_uuid) ==
+        manually_stopped_keys_.end()) {
+        manually_stopped_keys_.push_back(cam_uuid);
+    }
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (grid_slots_[i].engine && grid_slots_[i].uuid == cam_uuid) {
+            stop_grid_tile(int(i), true);
+        }
+    }
+    if (state_.selected_ullc_uuid == cam_uuid) {
+        stop_current_ullc(true);
+    }
+    sync_monitor_tally_states();
+#endif
+    if (state_.selected_ullc_uuid == cam_uuid) state_.selected_ullc_uuid.clear();
+    (void)now_ms;
+}
+
+void MonitorApp::assign_camera_to_slot(const std::string& cam_key, int target_slot, uint64_t now_ms) {
+    if (cam_key.empty() || target_slot < 0 || size_t(target_slot) >= kMaxGridSlots) return;
+    const size_t dst = size_t(target_slot);
+
+    int src_idx = -1;
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (grid_slots_[i].key == cam_key) {
+            src_idx = int(i);
+            break;
+        }
+    }
+    if (src_idx == target_slot) {
+        state_.pinned_slot_keys[dst] = cam_key;
+        save_ui_prefs();
+        return;
+    }
+
+    // Update persistent slot pins
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (state_.pinned_slot_keys[i] == cam_key && i != dst) {
+            state_.pinned_slot_keys[i].clear();
+        }
+    }
+    if (src_idx >= 0) {
+        const size_t src = size_t(src_idx);
+        const std::string displaced_key = grid_slots_[dst].key.empty()
+                                              ? state_.pinned_slot_keys[dst]
+                                              : grid_slots_[dst].key;
+        state_.pinned_slot_keys[src] = displaced_key;
+        state_.pinned_slot_keys[dst] = cam_key;
+
+        // Instant zero-drop live engine & texture swap!
+        std::swap(grid_slots_[src], grid_slots_[dst]);
+        grid_tex_[src].swap(grid_tex_[dst]);
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        {
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            std::swap(grid_coord_[src], grid_coord_[dst]);
+        }
+#endif
+        if (state_.solo_tile_index == src_idx) state_.solo_tile_index = target_slot;
+        else if (state_.solo_tile_index == target_slot) state_.solo_tile_index = src_idx;
+
+        vcam_mgr_.sync_slot_metadata(src, grid_tex_[src].has_frame(), grid_tex_[src].width(),
+                                     grid_tex_[src].height(), 60.0f, grid_slots_[src].name);
+        vcam_mgr_.sync_slot_metadata(dst, grid_tex_[dst].has_frame(), grid_tex_[dst].width(),
+                                     grid_tex_[dst].height(), 60.0f, grid_slots_[dst].name);
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        sync_monitor_tally_states();
+#endif
+    } else {
+        state_.pinned_slot_keys[dst] = cam_key;
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        sync_grid_receivers();
+#endif
+        sync_lvsp_grid_slots();
+    }
+
+    save_ui_prefs();
+    char msg[128];
+    std::snprintf(msg, sizeof(msg), "%s %d", tr(state_.lang, Str::ToastSlotAssigned), target_slot + 1);
+    state_.show_toast(msg, now_ms);
+}
+
+void MonitorApp::toggle_slot_vcam(int slot_idx, uint64_t now_ms) {
+    if (slot_idx < 0 || size_t(slot_idx) >= kMaxGridSlots) return;
+    const size_t si       = size_t(slot_idx);
+    const bool next_state = !vcam_mgr_.is_slot_enabled(si);
+    const std::string cam_name = !grid_slots_[si].name.empty()
+                                     ? grid_slots_[si].name
+                                     : state_.grid_tiles[si].name;
+    vcam_mgr_.set_slot_enabled(si, next_state, cam_name);
+    persisted_vcam_enabled_[si] = next_state;
+
+    const auto vst                    = vcam_mgr_.slot_status(si);
+    state_.grid_tiles[si].vcam_enabled     = vst.enabled;
+    state_.grid_tiles[si].vcam_readers     = vst.active_readers;
+    state_.grid_tiles[si].vcam_device_name = vst.friendly_name;
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    sync_monitor_tally_states();
+#endif
+    sync_lvsp_grid_slots();
+    save_ui_prefs();
+
+    const std::string msg = std::string(tr(state_.lang, next_state ? Str::ToastVCamEnabled : Str::ToastVCamDisabled)) +
+                            ": " + vst.friendly_name;
+    state_.show_toast(msg, now_ms);
+}
+
+void MonitorApp::set_camera_vcam(const std::string& cam_key, bool enabled, uint64_t now_ms) {
+    int slot = find_slot_for_camera_key(cam_key);
+    if (slot < 0) {
+        // Assign a free slot immediately so this camera gets a dedicated Virtual Camera 1..9
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if (grid_slots_[i].key.empty() && state_.pinned_slot_keys[i].empty()) {
+                slot = int(i);
+                state_.pinned_slot_keys[i] = cam_key;
+                break;
+            }
+        }
+        if (slot < 0) slot = 0;
+    }
+    if (vcam_mgr_.is_slot_enabled(size_t(slot)) != enabled) {
+        toggle_slot_vcam(slot, now_ms);
+    }
 }
 
 void MonitorApp::set_ullc_stream_profile(int target_fps, int target_kbps, uint64_t now_ms) {
@@ -970,11 +1428,11 @@ void MonitorApp::send_ullc_camera_ctrl(const RemoteCameraCtrlAction& act, uint64
     uint16_t target_port = active_cam_lvsp_port_ ? active_cam_lvsp_port_ : 5029u;
     uint16_t target_sid = ullc_stream_id_;
     if (target_ip.empty() || !ullc_engine_) {
-        const int si = std::clamp(state_.solo_tile_index, 0, 3);
-        if (quad_slots_[size_t(si)].engine && !quad_slots_[size_t(si)].ip.empty()) {
-            target_ip = quad_slots_[size_t(si)].ip;
-            target_port = quad_slots_[size_t(si)].lvsp_port ? quad_slots_[size_t(si)].lvsp_port : 5029u;
-            target_sid = quad_slots_[size_t(si)].stream_id;
+        const int si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+        if (grid_slots_[size_t(si)].engine && !grid_slots_[size_t(si)].ip.empty()) {
+            target_ip = grid_slots_[size_t(si)].ip;
+            target_port = grid_slots_[size_t(si)].lvsp_port ? grid_slots_[size_t(si)].lvsp_port : 5029u;
+            target_sid = grid_slots_[size_t(si)].stream_id;
         }
     }
     if (target_ip.empty() && state_.active_ullc_stream_id != 0) {
@@ -1001,7 +1459,6 @@ void MonitorApp::send_ullc_camera_ctrl(const RemoteCameraCtrlAction& act, uint64
     {
         std::lock_guard<std::mutex> lk(ullc_coord_mu_);
         const uint32_t seq = ++cam_ctrl_seq_;
-        // Coalesce rapid zoom-slider drags while preserving distinct lens/reset commands
         if (!pending_cam_ctrls_.empty() &&
             pending_cam_ctrls_.back().ip == target_ip &&
             !act.reset_auto && act.lens < 0 && act.af_mode == 0 && act.ae_lock < 0 && act.ev_x10 == -32768 &&
@@ -1033,6 +1490,27 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         state_.lang = opts.initial_lang;
     }
 
+    // Initialize Virtual Camera subsystem (skip OS registry writes during ephemeral/screenshot tests)
+    if (!opts.disable_config_io && !opts.allow_ephemeral_port) {
+        vcam_mgr_.init();
+        state_.vcam_driver_available = vcam_mgr_.driver_available();
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            if (persisted_vcam_enabled_[i]) {
+                vcam_mgr_.set_slot_enabled(i, true);
+            }
+            const auto vst                    = vcam_mgr_.slot_status(i);
+            state_.grid_tiles[i].vcam_enabled     = vst.enabled;
+            state_.grid_tiles[i].vcam_readers     = vst.active_readers;
+            state_.grid_tiles[i].vcam_device_name = vst.friendly_name;
+        }
+    } else {
+        state_.vcam_driver_available = lvm::vcam::is_virtual_camera_driver_available();
+        for (size_t i = 0; i < kMaxGridSlots; ++i) {
+            state_.grid_tiles[i].vcam_device_name =
+                lvm::vcam::format_virtual_camera_friendly_name(uint32_t(i));
+        }
+    }
+
     const float density = window_ ? SDL_GetWindowPixelDensity(window_) : 1.0f;
     fonts_ = load_studio_fonts(density);
     theme_dirty_ = true;
@@ -1045,7 +1523,6 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
     if (!disable_config_io_) {
         lvm_load_config(nullptr, &cfg);
         if (cfg.video_port == 0) {
-            // Heal legacy config.json that previously persisted ephemeral fallback port 0
             cfg.video_port = (cfg.mode == LVM_MODE_DIRECT_RECEIVER) ? 5000 : 5006;
         }
     } else {
@@ -1066,12 +1543,13 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
 
     const int rc = monitor_.start(cfg);
     if (rc != LVM_OK) {
-        // Port 5006 is temporarily occupied (e.g. OBS Studio is running): bind an ephemeral LVSP port
-        // for this session WITHOUT overwriting the persisted `cfg.video_port` in `state_.config`!
         LvmConfig fallback_cfg = cfg;
         fallback_cfg.allow_ephemeral_port = 1;
         fallback_cfg.video_port = 0;
         monitor_.start(fallback_cfg);
+    }
+    if (is_grid_view_mode(state_.view_mode)) {
+        (void)monitor_.set_multiview_enabled(true);
     }
 
     state_.config = cfg;
@@ -1088,7 +1566,7 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
     if (opts.ullc_stream_id > 0) {
         cli_pinned_ullc_ = true;
         ullc_stream_id_ = opts.ullc_stream_id;
-        ullc_port_ = opts.ullc_port;  // 0 = 51220..51235 pool, >0 = explicit CLI port
+        ullc_port_ = opts.ullc_port;
         ullc_engine_ = std::make_unique<ullc::UllcD3d11ReceiverEngine>();
         ullc::UllcD3d11ReceiverConfig ucfg{};
         ucfg.stream_id = ullc_stream_id_;
@@ -1109,7 +1587,6 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
             state_.telemetry.bound_video_port = ullc_port_;
         }
     } else if (!opts.allow_ephemeral_port) {
-        // Gate M5.2 Zero-Arg Production Launch: start automatic mDNS/LVSP camera discovery & coordination!
         stop_lvsp_worker_.store(false, std::memory_order_release);
         force_discover_.store(true, std::memory_order_release);
         lvsp_worker_thread_ = std::thread([this]() { run_lvsp_discovery_worker(); });
@@ -1127,24 +1604,27 @@ void MonitorApp::shutdown() {
         monitor_.save_config();
         save_ui_prefs();
     }
+    vcam_mgr_.shutdown();
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     std::vector<PendingStopReq> final_stops;
-    for (int i = 0; i < 4; ++i) {
-        auto& slot = quad_slots_[size_t(i)];
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        auto& slot = grid_slots_[i];
         if (slot.engine) {
             const bool was_last = slot.engine->stop_and_check_last_consumer();
             slot.engine.reset();
             if (!cli_pinned_ullc_ && was_last && slot.stream_id != 0 && !slot.ip.empty()) {
-                final_stops.push_back(PendingStopReq{slot.ip, uint16_t(slot.lvsp_port ? slot.lvsp_port : 5029u), slot.stream_id});
+                final_stops.push_back(PendingStopReq{
+                    slot.ip, uint16_t(slot.lvsp_port ? slot.lvsp_port : 5029u), slot.stream_id});
             }
         }
-        quad_tex_[size_t(i)].destroy();
+        grid_tex_[i].destroy();
     }
     if (ullc_engine_) {
         const bool was_last = ullc_engine_->stop_and_check_last_consumer();
         ullc_engine_.reset();
         if (!cli_pinned_ullc_ && was_last && ullc_stream_id_ != 0 && !active_cam_ip_.empty()) {
-            final_stops.push_back(PendingStopReq{active_cam_ip_, uint16_t(active_cam_lvsp_port_ ? active_cam_lvsp_port_ : 5029u), ullc_stream_id_});
+            final_stops.push_back(PendingStopReq{
+                active_cam_ip_, uint16_t(active_cam_lvsp_port_ ? active_cam_lvsp_port_ : 5029u), ullc_stream_id_});
         }
     }
     stop_lvsp_worker_.store(true, std::memory_order_release);
@@ -1158,7 +1638,7 @@ void MonitorApp::shutdown() {
         lv_ullc_pc_client_send_stop_direct(st.ip.c_str(), st.lvsp_port, &cmd, 350);
     }
 #endif
-    for (auto& qt : quad_tex_) qt.destroy();
+    for (auto& gt : grid_tex_) gt.destroy();
     video_tex_.destroy();
     monitor_.stop();
     window_ = nullptr;
@@ -1197,25 +1677,34 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
         if (key == SDLK_F) {
             set_fullscreen(!state_.fullscreen);
         } else if (key == SDLK_G && !mod_cmd) {
-            set_view_mode(state_.view_mode == MonitorViewMode::Quad2x2 ? MonitorViewMode::Solo : MonitorViewMode::Quad2x2, now_ms);
-        } else if (key == SDLK_0 && !mod_cmd) {
-            set_view_mode(MonitorViewMode::Quad2x2, now_ms);
+            toggle_grid_solo(now_ms);
+        } else if ((key == SDLK_0 || key == SDLK_KP_0) && !mod_cmd) {
+            const MonitorViewMode gm = is_grid_view_mode(state_.preferred_grid_mode)
+                                           ? state_.preferred_grid_mode
+                                           : MonitorViewMode::Grid3x3;
+            set_view_mode(gm, now_ms);
         } else if (key == SDLK_ESCAPE) {
-            // Esc closes the topmost open popup/modal first (handled by ImGui) without exiting Fullscreen or Solo.
             if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
                 // no-op: ImGui consumes Escape to dismiss the popup
             } else if (state_.fullscreen) {
                 set_fullscreen(false);
-            } else if (state_.view_mode == MonitorViewMode::Solo &&
-                       (state_.ullc_active || !state_.ullc_cameras.empty())) {
-                set_view_mode(MonitorViewMode::Quad2x2, now_ms);
+            } else if (state_.view_mode == MonitorViewMode::Solo) {
+                bool any_grid_sources = !state_.ullc_cameras.empty() || state_.ullc_active;
+                if (!any_grid_sources && count_visible_legacy_sources(state_.sources, state_.ullc_cameras) > 1u) {
+                    any_grid_sources = true;
+                }
+                if (any_grid_sources) {
+                    const MonitorViewMode gm = is_grid_view_mode(state_.preferred_grid_mode)
+                                                   ? state_.preferred_grid_mode
+                                                   : MonitorViewMode::Grid3x3;
+                    set_view_mode(gm, now_ms);
+                }
             }
         } else if (key == SDLK_M) {
             const bool next_m = (state_.config.audio_muted == 0);
             state_.config.audio_muted = next_m ? 1 : 0;
             monitor_.set_audio_mute(next_m);
         } else if (key == SDLK_K) {
-            // ULLC has no IDR keyframes (continuous intra refresh + clean reference slots): only legacy streams.
             if (!state_.ullc_active) {
                 monitor_.request_keyframe();
                 state_.show_toast(tr(state_.lang, Str::ToastIdrSent), now_ms);
@@ -1230,21 +1719,37 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
             state_.ui_scale = std::clamp(state_.ui_scale - 0.05f, 0.75f, 1.50f);
             theme_dirty_ = true;
             save_ui_prefs();
-        } else if (mod_cmd && key == SDLK_0) {
+        } else if (mod_cmd && (key == SDLK_0 || key == SDLK_KP_0)) {
             state_.ui_scale = 1.0f;
             theme_dirty_ = true;
             save_ui_prefs();
-        } else if (key >= SDLK_1 && key <= SDLK_9) {
-            const size_t idx = size_t(key - SDLK_1);
-            if (idx < 4 && (state_.view_mode == MonitorViewMode::Quad2x2 ||
-                            idx < state_.ullc_cameras.size())) {
-                open_quad_tile_solo(int(idx), now_ms);
-            } else if (idx < state_.ullc_cameras.size()) {
-                select_ullc_camera(state_.ullc_cameras[idx].uuid, now_ms);
-            } else if (idx < state_.sources.size()) {
-                monitor_.select_source(state_.sources[idx].source_id);
-                video_tex_.clear();
-                state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
+        } else {
+            int digit_idx = -1;
+            if (key >= SDLK_1 && key <= SDLK_9) digit_idx = int(key - SDLK_1);
+            else if (key == SDLK_KP_1) digit_idx = 0;
+            else if (key == SDLK_KP_2) digit_idx = 1;
+            else if (key == SDLK_KP_3) digit_idx = 2;
+            else if (key == SDLK_KP_4) digit_idx = 3;
+            else if (key == SDLK_KP_5) digit_idx = 4;
+            else if (key == SDLK_KP_6) digit_idx = 5;
+            else if (key == SDLK_KP_7) digit_idx = 6;
+            else if (key == SDLK_KP_8) digit_idx = 7;
+            else if (key == SDLK_KP_9) digit_idx = 8;
+
+            if (digit_idx >= 0 && size_t(digit_idx) < kMaxGridSlots) {
+                const size_t idx = size_t(digit_idx);
+                const bool slot_occupied =
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+                    (grid_slots_[idx].engine != nullptr) ||
+#endif
+                    grid_slots_[idx].active_lvsp;
+                if (slot_occupied || is_grid_view_mode(state_.view_mode)) {
+                    open_grid_tile_solo(digit_idx, now_ms);
+                } else if (idx < state_.ullc_cameras.size()) {
+                    select_ullc_camera(state_.ullc_cameras[idx].uuid, now_ms);
+                } else if (idx < state_.sources.size()) {
+                    select_lvsp_source_in_pool(state_.sources[idx].source_id, now_ms);
+                }
             }
         }
     }
@@ -1267,7 +1772,7 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
         uint64_t tx_frames = 0;
         uint32_t hal_us = 0;
         uint16_t cam_ctrl_port = 0;
-        std::array<QuadSlotCoord, 4> q_ep{};
+        std::array<GridSlotCoord, kMaxGridSlots> g_ep{};
         {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
             state_.ullc_cameras = worker_discovered_;
@@ -1282,15 +1787,13 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
                 cam_ctrl_port = worker_ctrl_port_;
                 worker_has_epoch_update_ = false;
             }
-            for (size_t qi = 0; qi < 4; ++qi) {
-                q_ep[qi] = quad_coord_[qi];
-                quad_coord_[qi].has_epoch_update = false;
+            for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+                g_ep[qi] = grid_coord_[qi];
+                grid_coord_[qi].has_epoch_update = false;
             }
         }
         if (ullc_engine_ && has_ep) {
-            if (cam_ctrl_port != 0u) {
-                ullc_engine_->notify_camera_ctrl_port(cam_ctrl_port);
-            }
+            if (cam_ctrl_port != 0u) ullc_engine_->notify_camera_ctrl_port(cam_ctrl_port);
             const uint32_t w = video_tex_.width() > 0 ? uint32_t(video_tex_.width()) : 1920u;
             const uint32_t h = video_tex_.height() > 0 ? uint32_t(video_tex_.height()) : 1080u;
             ullc_engine_->notify_epoch_info(ep_id, w, h, ep_therm, hal_us);
@@ -1298,80 +1801,38 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
             ullc_engine_->notify_lvsp_camera_tx_frames(tx_frames);
             state_.ullc_cam_tx_frames = tx_frames;
         }
-        for (size_t qi = 0; qi < 4; ++qi) {
-            auto& slot = quad_slots_[qi];
+        for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+            auto& slot = grid_slots_[qi];
             if (!slot.engine) continue;
-            slot.engine->notify_lvsp_connected(q_ep[qi].lvsp_connected);
-            if (q_ep[qi].has_epoch_update) {
-                if (q_ep[qi].ctrl_port != 0u) slot.engine->notify_camera_ctrl_port(q_ep[qi].ctrl_port);
-                const uint32_t w = quad_tex_[qi].width() > 0 ? uint32_t(quad_tex_[qi].width()) : 1920u;
-                const uint32_t h = quad_tex_[qi].height() > 0 ? uint32_t(quad_tex_[qi].height()) : 1080u;
-                slot.engine->notify_epoch_info(q_ep[qi].epoch_id, w, h, q_ep[qi].thermal_level, q_ep[qi].hal_p50_us);
-                if (q_ep[qi].battery_pct <= 100u) {
-                    slot.engine->notify_battery_status(q_ep[qi].battery_pct, q_ep[qi].battery_charging);
+            slot.engine->notify_lvsp_connected(g_ep[qi].lvsp_connected);
+            if (g_ep[qi].has_epoch_update) {
+                if (g_ep[qi].ctrl_port != 0u) slot.engine->notify_camera_ctrl_port(g_ep[qi].ctrl_port);
+                const uint32_t w = grid_tex_[qi].width() > 0 ? uint32_t(grid_tex_[qi].width()) : 1920u;
+                const uint32_t h = grid_tex_[qi].height() > 0 ? uint32_t(grid_tex_[qi].height()) : 1080u;
+                slot.engine->notify_epoch_info(g_ep[qi].epoch_id, w, h, g_ep[qi].thermal_level, g_ep[qi].hal_p50_us);
+                if (g_ep[qi].battery_pct <= 100u) {
+                    slot.engine->notify_battery_status(g_ep[qi].battery_pct, g_ep[qi].battery_charging);
                 }
-                slot.engine->notify_lvsp_camera_tx_frames(q_ep[qi].tx_frames);
+                slot.engine->notify_lvsp_camera_tx_frames(g_ep[qi].tx_frames);
             }
         }
 
-        // Keep 2x2 Quad receivers synchronized with discovered cameras
-        if (state_.view_mode == MonitorViewMode::Quad2x2) {
-            sync_quad_receivers();
-        }
-
-        // Auto-bind to user's saved camera UUID, or ON AIR camera, or first discovered ULLC camera!
-        const bool any_quad_running =
-            std::any_of(quad_slots_.begin(), quad_slots_.end(), [](const QuadSlotRuntime& s) { return s.engine != nullptr; });
-        if (state_.view_mode == MonitorViewMode::Solo && !ullc_engine_ && !any_quad_running && !state_.ullc_cameras.empty()) {
-            const DiscoveredUllcCamera* pick = nullptr;
-            if (!state_.selected_ullc_uuid.empty()) {
-                for (const auto& c : state_.ullc_cameras) {
-                    if (c.uuid == state_.selected_ullc_uuid && c.supports_ullc) {
-                        pick = &c;
-                        break;
-                    }
-                }
-            }
-            if (!pick) {
-                for (const auto& c : state_.ullc_cameras) {
-                    if (c.supports_ullc && c.tally_state == 2) {
-                        pick = &c;
-                        break;
-                    }
-                }
-            }
-            if (!pick) {
-                for (const auto& c : state_.ullc_cameras) {
-                    if (c.supports_ullc) {
-                        pick = &c;
-                        break;
-                    }
-                }
-            }
-            if (pick) {
-                start_ullc_for_camera(*pick);
-            }
-        } else if (ullc_engine_) {
-            // Keep active camera's IP fresh if DHCP updated it
-            for (const auto& c : state_.ullc_cameras) {
-                if (c.stream_id == ullc_stream_id_) {
-                    active_cam_ip_ = c.ip;
-                    active_cam_lvsp_port_ = c.lvsp_port ? c.lvsp_port : 5029;
-                    active_cam_name_ = c.name;
-                    break;
-                }
-            }
-        }
+        // Always keep the unified 9-slot receiver pool synchronized across Solo, 2x2, 3x3, and Tabs!
+        sync_grid_receivers();
     }
 #endif
 
-    // Refresh sources & telemetry at 4 Hz (250 ms)
+    // Refresh sources, Virtual Camera metadata & telemetry at 4 Hz (250 ms)
     if (now_ms >= state_.last_sample_ms + 250ull || state_.last_sample_ms == 0) {
         state_.last_sample_ms = now_ms;
         const LvmTelemetry raw_tel = monitor_.telemetry();
         state_.telemetry = raw_tel;
         state_.sources = monitor_.list_sources();
         if (state_.qr_uri.empty()) state_.qr_uri = monitor_.connection_qr_uri();
+
+        sync_lvsp_grid_slots();
+
+        uint32_t vcam_live_mask = 0;
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
         {
@@ -1398,108 +1859,165 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
         if (ullc_engine_ && ullc_engine_->stats().is_primary) {
             feed_standalone_audio_vu(ullc_engine_.get(), active_cam_ip_);
         }
-        for (size_t qi = 0; qi < 4; ++qi) {
-            if (quad_slots_[qi].engine && quad_slots_[qi].engine->stats().is_primary) {
-                feed_standalone_audio_vu(quad_slots_[qi].engine.get(), quad_slots_[qi].ip);
+        for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+            if (grid_slots_[qi].engine && grid_slots_[qi].engine->stats().is_primary) {
+                feed_standalone_audio_vu(grid_slots_[qi].engine.get(), grid_slots_[qi].ip);
             }
         }
-        // Gate M9 system-wide auto-diagnostics (iGPU with discrete GPU present, QWAVE stopped)
         state_.diag_igpu_with_dgpu = ullc::UllcD3d11ReceiverEngine::check_gpu_is_integrated_with_discrete(d3d_adapter_luid_);
         state_.diag_qwave_stopped = ullc::UllcD3d11ReceiverEngine::check_qwave_service_stopped();
+#endif
 
-        // Update all active 2x2 Quad tile telemetry
-        bool any_quad_active = false;
-        bool any_quad_fw_blocked = false;
-        for (size_t qi = 0; qi < 4; ++qi) {
-            auto& slot = quad_slots_[qi];
-            auto& qt = state_.quad_tiles[qi];
-            if (!slot.engine) {
-                qt = QuadTileState{};
-                continue;
-            }
-            any_quad_active = true;
-            const auto ust = slot.engine->stats();
-            qt.assigned = true;
-            qt.uuid = slot.uuid;
-            qt.name = slot.name;
-            qt.ip = slot.ip;
-            qt.os = slot.os;
-            qt.stream_id = slot.stream_id;
-            qt.bound_udp_port = ust.bound_udp_port;
-            qt.is_primary = ust.is_primary;
-            qt.has_frame = quad_tex_[qi].has_frame();
-            qt.width = quad_tex_[qi].has_frame() ? quad_tex_[qi].width() : int(ust.frame_width);
-            qt.height = quad_tex_[qi].has_frame() ? quad_tex_[qi].height() : int(ust.frame_height);
-            qt.bitrate_mbps = float(ust.wire_mbps);
-            qt.qdel_p99_ms = float(ust.qdel_p99_ms);
-            qt.thermal_level = ust.thermal_level;
-            qt.battery_pct = ust.battery_pct;
-            qt.battery_charging = ust.battery_charging;
-            qt.audio_peak_dbfs = ust.audio_peak_dbfs;
-            qt.audio_rms_dbfs = ust.audio_rms_dbfs;
-            qt.wifi_rate_scale_pct = ust.wifi_rate_scale_pct;
-            qt.wifi_link_grade = ust.wifi_link_grade;
-            qt.firewall_blocked = ust.firewall_or_isolation_blocked;
-            if (qt.firewall_blocked) any_quad_fw_blocked = true;
-            if (ust.gpu_is_integrated_with_discrete) state_.diag_igpu_with_dgpu = true;
-            if (ust.qwave_service_stopped) state_.diag_qwave_stopped = true;
+        bool any_ullc_pool_active = false;
+        bool any_grid_fw_blocked  = false;
 
-            // Tally priority: SHM obs_tally_state / effective_tally > mDNS tally_state
-            uint8_t t_st = ust.effective_tally ? 2u : (ust.obs_tally_state == 1u ? 1u : 0u);
-            for (const auto& c : state_.ullc_cameras) {
-                if (c.stream_id == slot.stream_id) {
-                    if (t_st == 0u) t_st = c.tally_state;
-                    break;
+        for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+            auto& slot = grid_slots_[qi];
+            auto& gt   = state_.grid_tiles[qi];
+            gt = GridTileState{};
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+            if (slot.engine) {
+                any_ullc_pool_active = true;
+                const auto ust = slot.engine->stats();
+                gt.assigned           = true;
+                gt.is_ullc            = true;
+                gt.key                = slot.key;
+                gt.uuid               = slot.uuid;
+                gt.name               = slot.name;
+                gt.ip                 = slot.ip;
+                gt.os                 = slot.os;
+                gt.codec              = "ULLC-HE";
+                gt.stream_id          = slot.stream_id;
+                gt.bound_udp_port     = ust.bound_udp_port;
+                gt.is_primary         = ust.is_primary;
+                gt.has_frame          = grid_tex_[qi].has_frame();
+                gt.width              = grid_tex_[qi].has_frame() ? grid_tex_[qi].width() : int(ust.frame_width);
+                gt.height             = grid_tex_[qi].has_frame() ? grid_tex_[qi].height() : int(ust.frame_height);
+                gt.bitrate_mbps       = float(ust.wire_mbps);
+                gt.qdel_p99_ms        = float(ust.qdel_p99_ms);
+                gt.thermal_level      = ust.thermal_level;
+                gt.battery_pct        = ust.battery_pct;
+                gt.battery_charging   = ust.battery_charging;
+                gt.audio_peak_dbfs    = ust.audio_peak_dbfs;
+                gt.audio_rms_dbfs     = ust.audio_rms_dbfs;
+                gt.wifi_rate_scale_pct = ust.wifi_rate_scale_pct;
+                gt.wifi_link_grade    = ust.wifi_link_grade;
+                gt.firewall_blocked   = ust.firewall_or_isolation_blocked;
+                if (gt.firewall_blocked) any_grid_fw_blocked = true;
+                if (ust.gpu_is_integrated_with_discrete) state_.diag_igpu_with_dgpu = true;
+                if (ust.qwave_service_stopped) state_.diag_qwave_stopped = true;
+
+                uint8_t t_st = ust.effective_tally ? 2u : (ust.obs_tally_state == 1u ? 1u : 0u);
+                for (const auto& c : state_.ullc_cameras) {
+                    if (c.stream_id == slot.stream_id) {
+                        if (t_st == 0u) t_st = c.tally_state;
+                        break;
+                    }
                 }
-            }
-            qt.tally_state = t_st;
+                gt.tally_state = t_st;
 
-            if (quad_tex_[qi].has_frame()) {
-                const uint64_t cur_seq = quad_tex_[qi].last_seq();
-                if (slot.fps_prev_ms > 0 && now_ms > slot.fps_prev_ms && cur_seq >= slot.fps_prev_seq) {
-                    const double dt_s = double(now_ms - slot.fps_prev_ms) / 1000.0;
-                    const double inst_fps = double(cur_seq - slot.fps_prev_seq) / dt_s;
-                    slot.measured_fps = (slot.measured_fps < 1.0) ? inst_fps : (0.7 * slot.measured_fps + 0.3 * inst_fps);
+                if (grid_tex_[qi].has_frame()) {
+                    const uint64_t cur_seq = grid_tex_[qi].last_seq();
+                    if (slot.fps_prev_ms > 0 && now_ms > slot.fps_prev_ms && cur_seq >= slot.fps_prev_seq) {
+                        const double dt_s = double(now_ms - slot.fps_prev_ms) / 1000.0;
+                        const double inst_fps = double(cur_seq - slot.fps_prev_seq) / dt_s;
+                        slot.measured_fps = (slot.measured_fps < 1.0)
+                                                ? inst_fps
+                                                : (0.7 * slot.measured_fps + 0.3 * inst_fps);
+                    }
+                    slot.fps_prev_seq = cur_seq;
+                    slot.fps_prev_ms = now_ms;
+                    if (ust.measured_fps > 1.0) slot.measured_fps = ust.measured_fps;
+                    gt.fps = float(slot.measured_fps);
+                } else {
+                    gt.fps = float(ust.measured_fps);
                 }
-                slot.fps_prev_seq = cur_seq;
-                slot.fps_prev_ms = now_ms;
-                if (ust.measured_fps > 1.0) slot.measured_fps = ust.measured_fps;
-                qt.fps = float(slot.measured_fps);
-            } else {
-                qt.fps = float(ust.measured_fps);
+
+                {
+                    std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+                    grid_coord_[qi].stream_id     = slot.stream_id;
+                    grid_coord_[qi].bound_port    = ust.bound_udp_port;
+                    grid_coord_[qi].is_primary    = ust.is_primary;
+                    grid_coord_[qi].rx_packets    = ust.rx_packets;
+                    grid_coord_[qi].cam_ip        = slot.ip;
+                    grid_coord_[qi].cam_lvsp_port = slot.lvsp_port;
+                }
+            } else
+#endif
+            if (slot.active_lvsp) {
+                const LvmSourceInfo* ms = nullptr;
+                for (const auto& s : state_.sources) {
+                    if (s.source_id == slot.lvsp_source_id) {
+                        ms = &s;
+                        break;
+                    }
+                }
+                gt.assigned       = true;
+                gt.is_ullc        = false;
+                gt.key            = slot.key;
+                gt.lvsp_source_id = slot.lvsp_source_id;
+                gt.name           = slot.name;
+                gt.ip             = slot.ip;
+                gt.codec          = slot.codec;
+                gt.bound_udp_port = raw_tel.bound_video_port;
+                gt.is_primary     = true;
+                gt.has_frame      = grid_tex_[qi].has_frame();
+                gt.width          = grid_tex_[qi].has_frame() ? grid_tex_[qi].width() : (ms ? ms->width : 0);
+                gt.height         = grid_tex_[qi].has_frame() ? grid_tex_[qi].height() : (ms ? ms->height : 0);
+                gt.fps            = ms ? float(ms->fps) : 0.0f;
+                gt.bitrate_mbps   = ms ? float(ms->bitrate_mbps) : 0.0f;
+                gt.tally_state    = (state_.view_mode == MonitorViewMode::Solo && int(qi) == state_.solo_tile_index)
+                                        ? 2u
+                                        : (ms && ms->tally ? ms->tally : 1u);
+                if (ms && ms->battery_pct >= 0 && ms->battery_pct <= 100) {
+                    gt.battery_pct = uint8_t(ms->battery_pct);
+                }
+                gt.audio_peak_dbfs = ms ? ms->audio_peak_dbfs : -120.0f;
+                gt.audio_rms_dbfs  = (gt.audio_peak_dbfs > -90.0f)
+                                         ? std::max(-120.0f, gt.audio_peak_dbfs - 4.5f)
+                                         : -120.0f;
             }
 
-            {
-                std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-                quad_coord_[qi].stream_id = slot.stream_id;
-                quad_coord_[qi].bound_port = ust.bound_udp_port;
-                quad_coord_[qi].is_primary = ust.is_primary;
-                quad_coord_[qi].rx_packets = ust.rx_packets;
-                quad_coord_[qi].cam_ip = slot.ip;
-                quad_coord_[qi].cam_lvsp_port = slot.lvsp_port;
+            // Synchronize Virtual Camera metadata & capture status for slot `qi`
+            vcam_mgr_.sync_slot_metadata(qi, gt.assigned && gt.has_frame, gt.width, gt.height,
+                                         gt.fps > 1.0f ? gt.fps : 60.0f, gt.name);
+            const auto vst      = vcam_mgr_.slot_status(qi);
+            gt.vcam_enabled     = vst.enabled;
+            gt.vcam_readers     = vst.active_readers;
+            gt.vcam_device_name = vst.friendly_name;
+            if (vst.active_readers > 0u) {
+                vcam_live_mask |= (1u << uint32_t(qi));
             }
         }
 
-        // Determine active Solo engine (either dedicated ullc_engine_ or the selected quad_slots_[solo_tile_index])
+        if (vcam_live_mask != prev_vcam_live_mask_) {
+            prev_vcam_live_mask_ = vcam_live_mask;
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+            sync_monitor_tally_states();
+#endif
+        }
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
         ullc::UllcD3d11ReceiverEngine* active_solo_eng = ullc_engine_.get();
         const VideoTexture* active_solo_tex = &video_tex_;
         uint16_t active_solo_sid = ullc_stream_id_;
         std::string active_solo_name = active_cam_name_;
-        if (!active_solo_eng && any_quad_active) {
-            const int si = std::clamp(state_.solo_tile_index, 0, 3);
-            if (quad_slots_[size_t(si)].engine) {
-                active_solo_eng = quad_slots_[size_t(si)].engine.get();
-                active_solo_tex = &quad_tex_[size_t(si)];
-                active_solo_sid = quad_slots_[size_t(si)].stream_id;
-                active_solo_name = quad_slots_[size_t(si)].name;
+        if (!active_solo_eng && any_ullc_pool_active) {
+            const int si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+            if (grid_slots_[size_t(si)].engine) {
+                active_solo_eng  = grid_slots_[size_t(si)].engine.get();
+                active_solo_tex  = &grid_tex_[size_t(si)];
+                active_solo_sid  = grid_slots_[size_t(si)].stream_id;
+                active_solo_name = grid_slots_[size_t(si)].name;
             } else {
-                for (int i = 0; i < 4; ++i) {
-                    if (quad_slots_[size_t(i)].engine) {
-                        state_.solo_tile_index = i;
-                        active_solo_eng = quad_slots_[size_t(i)].engine.get();
-                        active_solo_tex = &quad_tex_[size_t(i)];
-                        active_solo_sid = quad_slots_[size_t(i)].stream_id;
-                        active_solo_name = quad_slots_[size_t(i)].name;
+                for (size_t i = 0; i < kMaxGridSlots; ++i) {
+                    if (grid_slots_[i].engine) {
+                        state_.solo_tile_index = int(i);
+                        active_solo_eng  = grid_slots_[i].engine.get();
+                        active_solo_tex  = &grid_tex_[i];
+                        active_solo_sid  = grid_slots_[i].stream_id;
+                        active_solo_name = grid_slots_[i].name;
                         break;
                     }
                 }
@@ -1514,7 +2032,7 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
             state_.ullc_bound_port = ust.bound_udp_port;
             state_.active_ullc_stream_id = active_solo_sid;
             state_.ullc_allow_tearing = d3d_allow_tearing_;
-            state_.ullc_firewall_blocked = ust.firewall_or_isolation_blocked || any_quad_fw_blocked;
+            state_.ullc_firewall_blocked = ust.firewall_or_isolation_blocked || any_grid_fw_blocked;
             state_.ullc_qdel_p99_ms = float(ust.qdel_p99_ms);
             state_.ullc_bitrate_mbps = float(ust.wire_mbps);
             state_.ullc_thermal_level = ust.thermal_level;
@@ -1575,7 +2093,13 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
                 std::snprintf(state_.telemetry.active_source_name, sizeof(state_.telemetry.active_source_name),
                               "%s (%s)", cname, ust.effective_tally ? "ON AIR" : "PVW");
             }
+        } else if (!cli_pinned_ullc_) {
+            state_.ullc_active = false;
+            state_.active_ullc_stream_id = 0;
         }
+#else
+        (void)any_ullc_pool_active;
+        (void)any_grid_fw_blocked;
 #endif
 
         const bool glitch = (state_.telemetry.frames_concealed > state_.prev_concealed_frames) ||
@@ -1598,6 +2122,9 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
 void MonitorApp::restart_with_config(const LvmConfig& next, uint64_t now_ms) {
     monitor_.stop();
     video_tex_.clear();
+    for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        if (grid_slots_[i].active_lvsp) grid_tex_[i].clear();
+    }
     const int rc = monitor_.start(next);
     if (rc != LVM_OK) {
         monitor_.start(state_.config);
@@ -1649,36 +2176,63 @@ void MonitorApp::render_toast(uint64_t now_ms, const StudioPalette& pal) {
 void MonitorApp::tick_and_render(uint64_t now_ms) {
 #if defined(_WIN32)
     if (d3d_dev_ && d3d_ctx_) {
-        bool any_ullc_updated = false;
+        bool any_pool_updated = false;
+        for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
 #if defined(LVM_HAS_ULLC_D3D11)
-        for (size_t qi = 0; qi < 4; ++qi) {
-            if (quad_slots_[qi].engine) {
+            if (grid_slots_[qi].engine) {
                 ullc::UllcSharedGpuSlot slot_desc{};
-                if (quad_tex_[qi].update_ullc_d3d11(d3d_dev_, *quad_slots_[qi].engine, &slot_desc)) {
-                    any_ullc_updated = true;
+                if (grid_tex_[qi].update_ullc_d3d11(d3d_dev_, *grid_slots_[qi].engine, &slot_desc)) {
+                    any_pool_updated = true;
                 }
+                vcam_mgr_.maybe_export_d3d11_frame(qi, grid_tex_[qi]);
+                continue;
+            }
+#endif
+            if (grid_slots_[qi].active_lvsp && !grid_slots_[qi].lvsp_source_id.empty()) {
+                if (grid_tex_[qi].update_source_d3d11(d3d_dev_, d3d_ctx_, monitor_,
+                                                      grid_slots_[qi].lvsp_source_id)) {
+                    any_pool_updated = true;
+                }
+                vcam_mgr_.maybe_export_d3d11_frame(qi, grid_tex_[qi]);
             }
         }
+#if defined(LVM_HAS_ULLC_D3D11)
         if (ullc_engine_) {
             ullc::UllcSharedGpuSlot slot_desc{};
             if (video_tex_.update_ullc_d3d11(d3d_dev_, *ullc_engine_, &slot_desc)) {
-                any_ullc_updated = true;
+                any_pool_updated = true;
             }
+            vcam_mgr_.maybe_export_d3d11_frame(0, video_tex_);
             if (video_tex_.has_frame()) {
                 state_.telemetry.state = LVM_STATE_STREAMING;
                 state_.telemetry.width = video_tex_.width();
                 state_.telemetry.height = video_tex_.height();
             }
-        } else if (!any_ullc_updated && !state_.ullc_active)
+        } else
 #endif
-        {
+        if (!state_.ullc_active) {
+            (void)any_pool_updated;
             video_tex_.update_d3d11(d3d_dev_, d3d_ctx_, monitor_);
         }
     } else
 #endif
     {
+        for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+            if (grid_slots_[qi].active_lvsp && !grid_slots_[qi].lvsp_source_id.empty()) {
+                auto sf = monitor_.acquire_source_frame(grid_slots_[qi].lvsp_source_id,
+                                                        grid_tex_[qi].last_seq());
+                if (sf) {
+                    const auto& fv = sf.view();
+                    grid_tex_[qi].upload_frame_view(renderer_, fv);
+                    vcam_mgr_.maybe_export_cpu_frame(
+                        qi, fv.data, fv.width, fv.height, fv.stride,
+                        fv.pixel_format == LVM_PIXEL_RGBA8888, fv.frame_seq);
+                }
+            }
+        }
         video_tex_.update(renderer_, monitor_);
     }
+
     refresh_backend_state(now_ms);
 
     const StudioPalette& pal = get_palette(state_.theme);
@@ -1701,10 +2255,9 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
     ImGui::Begin("##LanVidMonitorRoot", nullptr, root_flags);
     ImGui::PopStyleColor();
 
-    // Gate M5.2 Section 4.3 / M9: Auto-hide chrome after 2.5 s of mouse idle while live ULLC video is playing!
     bool any_live_tex = video_tex_.has_frame();
-    for (const auto& qt : quad_tex_) {
-        if (qt.has_frame()) any_live_tex = true;
+    for (const auto& gt : grid_tex_) {
+        if (gt.has_frame()) any_live_tex = true;
     }
     const bool any_popup_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const bool mouse_idle_hide = state_.ullc_active && any_live_tex &&
@@ -1737,19 +2290,23 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
     if (state_.tab == ActiveTab::Monitor || state_.fullscreen) {
         MonitorViewCallbacks mcbs;
         mcbs.on_select_source = [&](const std::string& sid) {
-            if (monitor_.select_source(sid) == LVM_OK) {
-                video_tex_.clear();
-                state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
-            }
+            select_lvsp_source_in_pool(sid, now_ms);
         };
         mcbs.on_select_ullc_camera = [&](const std::string& cam_uuid) {
             select_ullc_camera(cam_uuid, now_ms);
         };
         mcbs.on_open_tile_solo = [&](int tile_idx) {
-            open_quad_tile_solo(tile_idx, now_ms);
+            open_grid_tile_solo(tile_idx, now_ms);
         };
         mcbs.on_set_view_mode = [&](MonitorViewMode mode) {
             set_view_mode(mode, now_ms);
+        };
+        mcbs.on_toggle_tile_vcam = [&](int tile_idx) {
+            toggle_slot_vcam(tile_idx, now_ms);
+        };
+        mcbs.on_toggle_solo_vcam = [&]() {
+            const int si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+            toggle_slot_vcam(si, now_ms);
         };
         mcbs.on_set_ullc_profile = [&](int target_fps, int target_kbps) {
             set_ullc_stream_profile(target_fps, target_kbps, now_ms);
@@ -1786,46 +2343,42 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
                           "%s", id.c_str());
             monitor_.set_audio_device(id);
         };
-        std::array<const VideoTexture*, 4> quad_ptrs = {
-            &quad_tex_[0], &quad_tex_[1], &quad_tex_[2], &quad_tex_[3]
-        };
+
+        std::array<const VideoTexture*, kMaxGridSlots> grid_ptrs{};
+        for (size_t i = 0; i < kMaxGridSlots; ++i) grid_ptrs[i] = &grid_tex_[i];
+
         const VideoTexture* solo_tex_ptr = &video_tex_;
+        const int si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
         if (!ullc_engine_) {
-            const int si = std::clamp(state_.solo_tile_index, 0, 3);
-            if (quad_slots_[size_t(si)].engine) {
-                solo_tex_ptr = &quad_tex_[size_t(si)];
+            if (grid_slots_[size_t(si)].engine) {
+                solo_tex_ptr = &grid_tex_[size_t(si)];
+            } else if (grid_slots_[size_t(si)].active_lvsp && grid_tex_[size_t(si)].has_frame()) {
+                solo_tex_ptr = &grid_tex_[size_t(si)];
             }
         }
+#else
+        if (grid_slots_[size_t(si)].active_lvsp && grid_tex_[size_t(si)].has_frame()) {
+            solo_tex_ptr = &grid_tex_[size_t(si)];
+        }
 #endif
-        render_monitor_view(state_, *solo_tex_ptr, quad_ptrs, now_ms, pal, fonts_, mcbs);
+        render_monitor_view(state_, *solo_tex_ptr, grid_ptrs, now_ms, pal, fonts_, mcbs);
     } else if (state_.tab == ActiveTab::Sources) {
         SourcesViewCallbacks scbs;
         scbs.on_select_source = [&](const std::string& sid) {
-            if (monitor_.select_source(sid) == LVM_OK) {
-                video_tex_.clear();
-                state_.show_toast(tr(state_.lang, Str::ToastSourceSelected), now_ms);
-            }
+            select_lvsp_source_in_pool(sid, now_ms);
         };
         scbs.on_select_ullc_camera = [&](const std::string& cam_uuid) {
             select_ullc_camera(cam_uuid, now_ms);
         };
         scbs.on_stop_ullc_camera = [&](const std::string& cam_uuid) {
-#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
-            bool in_quad = false;
-            for (int i = 0; i < 4; ++i) {
-                if (quad_slots_[size_t(i)].engine && quad_slots_[size_t(i)].uuid == cam_uuid) {
-                    stop_quad_tile(i, true);
-                    in_quad = true;
-                }
-            }
-            if (!in_quad && state_.selected_ullc_uuid == cam_uuid) {
-                stop_current_ullc(true);
-            }
-#else
-            (void)cam_uuid;
-#endif
-            if (state_.selected_ullc_uuid == cam_uuid) state_.selected_ullc_uuid.clear();
+            stop_ullc_camera_by_uuid(cam_uuid, now_ms);
+        };
+        scbs.on_assign_camera_slot = [&](const std::string& cam_key, int target_slot) {
+            assign_camera_to_slot(cam_key, target_slot, now_ms);
+        };
+        scbs.on_set_camera_vcam = [&](const std::string& cam_key, bool enabled) {
+            set_camera_vcam(cam_key, enabled, now_ms);
         };
         scbs.on_clear_selection = [&]() {
             monitor_.clear_selection();

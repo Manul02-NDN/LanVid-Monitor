@@ -15,6 +15,8 @@ struct MonitorViewCallbacks {
     std::function<void(const std::string&)> on_select_ullc_camera;
     std::function<void(int)> on_open_tile_solo;
     std::function<void(MonitorViewMode)> on_set_view_mode;
+    std::function<void(int)> on_toggle_tile_vcam;
+    std::function<void()> on_toggle_solo_vcam;
     std::function<void(int, int)> on_set_ullc_profile;
     std::function<void(const RemoteCameraCtrlAction&)> on_camera_ctrl;
     std::function<void()> on_refresh_ullc_cameras;
@@ -29,7 +31,7 @@ struct MonitorViewCallbacks {
 };
 
 void render_monitor_view(AppState& state, const VideoTexture& video_tex,
-                         const std::array<const VideoTexture*, 4>& quad_textures,
+                         const std::array<const VideoTexture*, kMaxGridSlots>& grid_textures,
                          uint64_t now_ms, const StudioPalette& pal, const StudioFonts& fonts,
                          const MonitorViewCallbacks& cbs);
 

@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -17,9 +18,18 @@ bool VideoTexture::update(SDL_Renderer* renderer, lvm::Monitor& monitor) {
     if (!renderer) return false;
     auto frame = monitor.acquire_latest_frame(last_seq_);
     if (!frame) return false;
+    return upload_frame_view(renderer, frame.view());
+}
 
-    const LvmFrameView& v = frame.view();
-    if (!v.data || v.width <= 0 || v.height <= 0) {
+bool VideoTexture::update_source(SDL_Renderer* renderer, lvm::Monitor& monitor, const std::string& source_id) {
+    if (!renderer || source_id.empty()) return false;
+    auto frame = monitor.acquire_source_frame(source_id, last_seq_);
+    if (!frame) return false;
+    return upload_frame_view(renderer, frame.view());
+}
+
+bool VideoTexture::upload_frame_view(SDL_Renderer* renderer, const LvmFrameView& v) {
+    if (!renderer || !v.data || v.width <= 0 || v.height <= 0) {
         return false;
     }
 
@@ -74,9 +84,19 @@ bool VideoTexture::update_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm
     if (!dev || !ctx) return false;
     auto frame = monitor.acquire_latest_frame(last_seq_);
     if (!frame) return false;
+    return upload_frame_view_d3d11(dev, ctx, frame.view());
+}
 
-    const LvmFrameView& v = frame.view();
-    if (!v.data || v.width <= 0 || v.height <= 0) return false;
+bool VideoTexture::update_source_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, lvm::Monitor& monitor,
+                                       const std::string& source_id) {
+    if (!dev || !ctx || source_id.empty()) return false;
+    auto frame = monitor.acquire_source_frame(source_id, last_seq_);
+    if (!frame) return false;
+    return upload_frame_view_d3d11(dev, ctx, frame.view());
+}
+
+bool VideoTexture::upload_frame_view_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, const LvmFrameView& v) {
+    if (!dev || !ctx || !v.data || v.width <= 0 || v.height <= 0) return false;
 
     const DXGI_FORMAT fmt =
         (v.pixel_format == LVM_PIXEL_RGBA8888) ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -274,6 +294,29 @@ bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverE
 }
 #endif
 #endif
+
+void VideoTexture::swap(VideoTexture& other) noexcept {
+    if (this == &other) return;
+    std::swap(tex_, other.tex_);
+#if defined(_WIN32)
+    std::swap(dyn_tex_, other.dyn_tex_);
+    std::swap(dyn_srv_, other.dyn_srv_);
+    for (int i = 0; i < kKmtCacheSlots; ++i) {
+        std::swap(shared_tex_[i], other.shared_tex_[i]);
+        std::swap(shared_srv_[i], other.shared_srv_[i]);
+        std::swap(opened_kmt_handle_[i], other.opened_kmt_handle_[i]);
+    }
+    std::swap(opened_ring_gen_, other.opened_ring_gen_);
+    std::swap(replace_cursor_, other.replace_cursor_);
+    std::swap(active_srv_, other.active_srv_);
+#endif
+    std::swap(active_kmt_handle_, other.active_kmt_handle_);
+    std::swap(width_, other.width_);
+    std::swap(height_, other.height_);
+    std::swap(pixel_format_, other.pixel_format_);
+    std::swap(last_seq_, other.last_seq_);
+    std::swap(has_frame_, other.has_frame_);
+}
 
 void VideoTexture::clear() {
     has_frame_ = false;

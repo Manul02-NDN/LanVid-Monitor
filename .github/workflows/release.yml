@@ -158,11 +158,15 @@ jobs:
           ArchitecturesInstallIn64BitMode=x64compatible
 
           [Files]
-          Source: "$stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+          Source: "$stage\*"; Excludes: "LanVidVirtualCam.dll"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+          Source: "$stage\LanVidVirtualCam.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete
 
           [Icons]
           Name: "{group}\LanVid Monitor"; Filename: "{app}\LanVidMonitor.exe"
           Name: "{autodesktop}\LanVid Monitor"; Filename: "{app}\LanVidMonitor.exe"
+
+          [UninstallRun]
+          Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\LanVidVirtualCam.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregLanVidVCam"
           "@
           Set-Content -Path "installer.iss" -Value $iss
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss

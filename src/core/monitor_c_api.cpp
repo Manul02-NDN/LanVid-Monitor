@@ -213,6 +213,24 @@ void lvm_release_frame(LvmMonitorHandle* handle, LvmFrameLease lease) {
     if (handle && handle->engine) handle->engine->release_frame(lease);
 }
 
+int lvm_set_multiview_enabled(LvmMonitorHandle* handle, int enabled) {
+    if (!handle || !handle->engine) return LVM_ERR_INVALID_ARG;
+    return int(handle->engine->set_multiview_enabled(enabled != 0));
+}
+
+int lvm_acquire_source_frame(LvmMonitorHandle* handle, const char* source_id,
+                             uint64_t min_frame_seq, LvmFrameView* out_frame,
+                             LvmFrameLease* out_lease) {
+    if (!handle || !handle->engine || !source_id || !out_frame || !out_lease) return LVM_ERR_INVALID_ARG;
+    return handle->engine->acquire_source_frame(source_id, min_frame_seq, *out_frame, *out_lease);
+}
+
+void lvm_release_source_frame(LvmMonitorHandle* handle, const char* source_id, LvmFrameLease lease) {
+    if (handle && handle->engine && source_id) {
+        handle->engine->release_source_frame(source_id, lease);
+    }
+}
+
 int lvm_save_snapshot(LvmMonitorHandle* handle, const char* path) {
     if (!handle || !handle->engine || !path) return LVM_ERR_INVALID_ARG;
     return int(handle->engine->save_snapshot(path));

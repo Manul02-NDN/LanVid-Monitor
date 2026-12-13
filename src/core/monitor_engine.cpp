@@ -503,6 +503,46 @@ void MonitorEngine::release_frame(LvmFrameLease lease) {
     mailbox_.release(lease);
 }
 
+LvmErrorCode MonitorEngine::set_multiview_enabled(bool enabled) {
+    std::lock_guard<std::mutex> blk(backend_mu_);
+    if (!backend_) return LVM_ERR_NOT_RUNNING;
+    backend_->set_multiview_enabled(enabled);
+    return LVM_OK;
+}
+
+int MonitorEngine::acquire_source_frame(const std::string& source_id, uint64_t min_seq,
+                                        LvmFrameView& out_view, LvmFrameLease& out_lease) {
+    if (source_id.empty()) return 0;
+    static constexpr LvmFrameLease kPrimaryMailboxBit = (1ull << 63);
+    {
+        std::lock_guard<std::mutex> blk(backend_mu_);
+        if (backend_) {
+            const int brc = backend_->acquire_source_frame(source_id, min_seq, out_view, out_lease);
+            if (brc == 1) return 1;
+        }
+    }
+    const std::string sel = registry_.selected_id();
+    if (!sel.empty() && source_id == sel) {
+        LvmFrameLease raw_lease = 0;
+        if (mailbox_.acquire(min_seq, out_view, raw_lease) == 1) {
+            out_lease = raw_lease | kPrimaryMailboxBit;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void MonitorEngine::release_source_frame(const std::string& source_id, LvmFrameLease lease) {
+    if (lease == 0) return;
+    static constexpr LvmFrameLease kPrimaryMailboxBit = (1ull << 63);
+    if ((lease & kPrimaryMailboxBit) != 0ull) {
+        mailbox_.release(lease & ~kPrimaryMailboxBit);
+        return;
+    }
+    std::lock_guard<std::mutex> blk(backend_mu_);
+    if (backend_) backend_->release_source_frame(source_id, lease);
+}
+
 LvmErrorCode MonitorEngine::save_snapshot(const std::string& path) {
     if (path.empty()) return LVM_ERR_INVALID_ARG;
     LvmFrameView view{};

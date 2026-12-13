@@ -1,14 +1,17 @@
 # LanVid Monitor — Cross-Platform Desktop Application & Core SDK (macOS, Windows, Linux)
 
-Native desktop monitor (`LanVidMonitor`), pure C++20 / C ABI backend library (`lanvid_monitor_core`), and headless CLI (`lanvid_monitor_cli`) for discovering, selecting, and displaying **one selected video resource** over the **LanVid** protocol (`LVSP v1`, compatible with **LanVidSDK v3.0.0** and **v2.7.0**).
+Native desktop monitor (`LanVidMonitor`), pure C++20 / C ABI backend library (`lanvid_monitor_core`), proprietary 9-slot Windows DirectShow Virtual Camera driver (`LanVidVirtualCam.dll`), and headless CLI (`lanvid_monitor_cli`) for discovering, receiving, and displaying **up to 9 simultaneous camera streams** over **ULLC-HE v12.2 Zero-Copy D3D11** and **LanVid** (`LVSP v1`, **LanVidSDK v3.1.0**).
 
 ## Native Desktop UI (`LanVidMonitor`)
 
-Built with **C++20 + SDL3 (Metal / D3D11 / Vulkan-OpenGL) + Studio UI over Dear ImGui** directly on top of `lanvid_monitor_core`:
+Built with **C++20 + SDL3 (Metal / D3D11 ALLOW_TEARING / Vulkan-OpenGL) + Studio UI over Dear ImGui** directly on top of `lanvid_monitor_core`:
 
+- **3×3 Multiview (9 Simultaneous Cameras) & Per-Stream Virtual Cameras (Windows DirectShow):**
+  - **Up to 9 Concurrent Live Streams:** Unified persistent 9-slot receiver pool (`Сітка 3×3`, `Сітка 2×2`, and `Solo 1×1`) decoding up to 9 ULLC-HE (Zero-Copy D3D11 KMT shared ring with OBS failover) and/or LVSP streams simultaneously without interrupting background slots `1..9`.
+  - **Per-Stream Virtual Camera (`LanVid Cam 1..9`):** One-click `[VCAM]` toggle on any tile `1..9` (or in `Джерела`) dynamically registers/unregisters a physical-grade Windows DirectShow Video Capture Device (`LanVid Cam N (<Camera Name>)`) via `HKCU` without UAC prompts — visible in **OBS Studio** (*Video Capture Device / Пристрій захоплення відео*), Zoom, Teams, Discord, Chrome/Edge, and vMix (`NV12` / `YUY2` / `RGB32`, demand-gated GPU HLSL `cs_bgra_to_nv12` + `D3D11_MAP_FLAG_DO_NOT_WAIT`).
 - **3 Studio Views:**
-  - **Монітор / Monitor:** GPU-accelerated zero-tear 16:9 viewport, auto-hiding floating HUD (source info, instant source switcher, IDR, Snapshot, Fullscreen Clean Feed), and compact bottom quick-switch & stereo audio dock.
-  - **Джерела / Sources:** 2-column layout with discovered LanVid network sources (instant switch + active toggle switch) alongside a built-in QR pairing card (`lanvid://`), discovery status badges (`UDP :5023`, `UDP :5099`, `mDNS _lanvid._udp`), and sender IP pinning.
+  - **Монітор / Monitor:** GPU-accelerated zero-tear 16:9 `3×3` / `2×2` / `Solo` viewport, Tally borders (`ON AIR` / `PVW` / `STBY`), live per-tile audio VU meter, battery/thermal telemetry, `[VCAM]` pill, remote camera optical control (`LVSP 0x58`), Snapshot, and Fullscreen Clean Feed.
+  - **Джерела / Sources:** 2-column layout with discovered ULLC & LVSP network cameras, persistent `[Слот 1..9]` assignment, per-camera `[VCAM]` toggle, built-in QR pairing card (`lanvid://`), discovery status badges (`UDP :5023`, `UDP :5099`, `mDNS`), and sender IP pinning.
   - **Моніторинг / Monitoring:** 4 real-time KPI cards (Video Traffic, Latency/Buffer, Packet Loss & FEC, Frame Rate), live multi-series 60s chart, vertical studio Master stereo audio fader + dual VU meters, and 2-column Quality/Latency & Receive Mode/Network settings cards.
 - **Themes & Languages:**
   - Instant **Dark Studio** and **Light Studio** theme toggle in the Top Bar.

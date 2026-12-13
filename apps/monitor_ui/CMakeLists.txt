@@ -68,6 +68,7 @@ endif()
 set(LVM_UI_SOURCES
   main.cpp
   app/monitor_app.cpp
+  app/vcam_exporter.cpp
   app/video_texture.cpp
   theme/i18n.cpp
   theme/qr_code.cpp
@@ -79,6 +80,9 @@ set(LVM_UI_SOURCES
   views/sources_view.cpp
   views/telemetry_view.cpp
 )
+if(LVM_BUILD_SHARED)
+  list(APPEND LVM_UI_SOURCES "${CMAKE_SOURCE_DIR}/src/vcam/vcam_registry.cpp")
+endif()
 
 add_executable(lanvid_monitor_app ${LVM_UI_SOURCES})
 set_target_properties(lanvid_monitor_app PROPERTIES
@@ -96,6 +100,7 @@ endif()
 
 target_include_directories(lanvid_monitor_app PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/src"
 )
 
 if(LVM_BUILD_SHARED)
@@ -114,6 +119,7 @@ endif()
 
 if(WIN32 AND LVM_ENABLE_ULLC)
   if(NOT TARGET ullc_d3d11_receiver AND EXISTS "${ULLC_CODEC_DIR}/CMakeLists.txt")
+    set(ULLC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(ULLC_BUILD_BENCH OFF CACHE BOOL "" FORCE)
     add_subdirectory("${ULLC_CODEC_DIR}" "${CMAKE_BINARY_DIR}/_ullc_codec" EXCLUDE_FROM_ALL)
   endif()
@@ -127,6 +133,15 @@ endif()
 lvm_configure_target(lanvid_monitor_app)
 lvm_apply_runtime_rpath(lanvid_monitor_app)
 lvm_copy_windows_runtime_dlls(lanvid_monitor_app)
+
+if(WIN32 AND TARGET lanvid_virtual_cam)
+  add_dependencies(lanvid_monitor_app lanvid_virtual_cam)
+  add_custom_command(TARGET lanvid_monitor_app POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_FILE:lanvid_virtual_cam>
+      $<TARGET_FILE_DIR:lanvid_monitor_app>
+  )
+endif()
 
 # Also copy SDL3.dll on Windows if SDL3 is shared
 if(WIN32 AND TARGET SDL3::SDL3)

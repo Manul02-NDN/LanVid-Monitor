@@ -10,8 +10,10 @@
 //   * Seamless same-IP resolution-switch reconnection (e.g. LanVid Camera 720p -> 1080p -> 4K)
 //   * Bidirectional TallyIntercom (:5022) + direct LVSP PLI + LV_VideoConfigSync
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -54,9 +56,30 @@ public:
     int pop_audio_pcm16(int16_t* stereo_out, int num_frames) override;
     bool supports_pcm_audio_pull() const override { return true; }
 
+    void set_multiview_enabled(bool enabled) override;
+    int acquire_source_frame(const std::string& source_id, uint64_t min_seq,
+                             LvmFrameView& out_view, LvmFrameLease& out_lease) override;
+    void release_source_frame(const std::string& source_id, LvmFrameLease lease) override;
+
     BackendTelemetry collect_telemetry() const override;
 
 private:
+    static constexpr size_t kMaxDemuxSlots        = 16;
+    static constexpr size_t kMaxConcurrentStreams = 9;
+
+    struct AuxCallbackCtx {
+        MultiCamSelectorBackend* self = nullptr;
+        int                      slot = 0;
+    };
+
+    struct AuxDecoderSlot {
+        LvReceiverHandle*  rx            = nullptr;
+        uint16_t           loopback_port = 0;
+        uint64_t           ep_key        = 0;
+        std::mutex         gate_mu;
+        FrameIntegrityGate integrity;
+        AuxCallbackCtx     cb_ctx{};
+    };
     struct SourceSlot {
         bool bound = false;
         uint32_t ip_be = 0;
@@ -89,16 +112,23 @@ private:
     }
     static void video_cb_trampoline(const LV_VideoFrameView* frame, void* ud);
     static void audio_cb_trampoline(const LV_AudioChunkView* audio, void* ud);
+    static void aux_video_cb_trampoline(const LV_VideoFrameView* frame, void* ud);
+    static void aux_audio_cb_trampoline(const LV_AudioChunkView* audio, void* ud);
     static void config_sync_cb_trampoline(const LV_VideoConfigSync* cfg, void* ud);
 
     void on_video_frame(const LV_VideoFrameView& frame);
     void on_audio_chunk(const LV_AudioChunkView& audio);
+    void on_aux_video_frame(int slot_idx, const LV_VideoFrameView& frame);
+    void on_aux_audio_chunk(int slot_idx, const LV_AudioChunkView& audio);
     void on_remote_config_sync(const LV_VideoConfigSync& cfg);
 
     void demux_loop();
     int match_or_assign_slot_locked(uint32_t ip_be, uint16_t port, uint64_t now_us,
                                     bool& rebound_selected);
     bool restart_internal_receiver_locked();
+    void sync_aux_decoders(uint64_t now_us);
+    void stop_aux_decoder_locked(size_t slot_idx);
+    void stop_all_aux_decoders_locked();
     void send_pli_to_endpoint(uint32_t ip_be, uint16_t port);
     void send_playout_config_sync_locked();
     void update_tally_locked(int new_slot, int old_slot);
@@ -138,6 +168,13 @@ private:
     std::atomic<uint16_t> bound_tally_port_{0};
     std::atomic<uint64_t> last_decoded_frame_us_{0};
     std::atomic<float> audio_peak_dbfs_{-120.0f};
+
+    std::atomic<bool> multiview_enabled_{false};
+    std::array<FrameMailbox, kMaxDemuxSlots> slot_mailboxes_{};
+    std::array<std::atomic<float>, kMaxDemuxSlots> slot_audio_peak_dbfs_{};
+    std::array<std::atomic<uint64_t>, kMaxDemuxSlots> aux_ep_keys_{};
+    std::array<std::atomic<uint16_t>, kMaxDemuxSlots> aux_loopback_ports_{};
+    std::array<std::unique_ptr<AuxDecoderSlot>, kMaxDemuxSlots> aux_decoders_{};
 
     uint64_t silence_late_baseline_ = 0;
     uint64_t last_epoch_reset_us_ = 0;
