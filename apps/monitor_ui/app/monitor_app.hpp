@@ -76,6 +76,7 @@ public:
     void open_quad_tile_solo(int tile_idx, uint64_t now_ms);
     void select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms);
     void set_ullc_stream_profile(int target_fps, int target_kbps, uint64_t now_ms);
+    void send_ullc_camera_ctrl(const RemoteCameraCtrlAction& act, uint64_t now_ms);
 
     uint16_t bound_video_port() const noexcept { return state_.telemetry.bound_video_port; }
     lvm::Monitor& monitor() noexcept { return monitor_; }
@@ -117,6 +118,13 @@ private:
         std::string ip;
         uint16_t lvsp_port = 5029;
         uint16_t stream_id = 0;
+    };
+    struct PendingCamCtrlReq {
+        std::string ip;
+        uint16_t lvsp_port = 5029;
+        uint16_t stream_id = 0;
+        RemoteCameraCtrlAction act{};
+        uint32_t seq = 0;
     };
     struct QuadSlotCoord {
         uint16_t stream_id = 0;
@@ -170,6 +178,8 @@ private:
     std::thread lvsp_worker_thread_;
     std::vector<DiscoveredUllcCamera> worker_discovered_;
     std::vector<PendingStopReq> pending_stops_;
+    std::vector<PendingCamCtrlReq> pending_cam_ctrls_;
+    uint32_t cam_ctrl_seq_ = 0;
     uint16_t coord_stream_id_ = 0;
     uint16_t coord_bound_port_ = 0;
     bool coord_is_primary_ = false;

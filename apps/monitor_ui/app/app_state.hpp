@@ -103,7 +103,19 @@ struct QuadTileState {
     bool battery_charging = false;
     float audio_peak_dbfs = -120.0f;
     float audio_rms_dbfs = -120.0f;
+    uint8_t wifi_rate_scale_pct = 100;
+    uint8_t wifi_link_grade = 0;  // 0=Clean, 1=FEC Active, 2=Adaptive Trim
     bool firewall_blocked = false;
+};
+
+struct RemoteCameraCtrlAction {
+    int lens = -1;          // -1=unchanged, 0=Wide(1x), 1=UltraWide(0.5x), 2=Tele(5x), 3=Front
+    int zoom_x100 = 0;      // 0=unchanged, 50..600 (100 = 1.0x)
+    int af_mode = 0;        // 0=unchanged, 1=Auto AF, 2=AF Lock, 3=Manual
+    int ae_lock = -1;       // -1=unchanged, 0=Auto AE, 1=AE Lock
+    int focus_permil = 500; // 0..1000
+    int ev_x10 = -32768;    // -30..+30 (-3.0..+3.0 EV); -32768=unchanged
+    bool reset_auto = false;
 };
 
 struct AppState {
@@ -139,6 +151,13 @@ struct AppState {
     float ullc_bitrate_mbps = 0.0f;
     int ullc_target_fps = 0;       // 0=Auto (Camera), 24, 25, 30, 50, 60
     int ullc_target_kbps = 0;      // 0=Auto Tally (40/15M), or 6000..65000 kbps
+    uint8_t ullc_wifi_scale_pct = 100;
+    uint8_t ullc_wifi_link_grade = 0;  // 0=Clean, 1=FEC Active, 2=Adaptive Trim
+    int cam_ctrl_lens = 0;         // UI mirror: 0=1x, 1=0.5x, 2=5x, 3=Front
+    float cam_ctrl_zoom = 1.0f;    // UI mirror: 0.5x .. 6.0x
+    int cam_ctrl_ev_x10 = 0;       // UI mirror: -20 .. +20
+    bool cam_ctrl_af_locked = false;
+    bool cam_ctrl_ae_locked = false;
     bool ullc_firewall_blocked = false;
     bool diag_igpu_with_dgpu = false;
     bool diag_qwave_stopped = false;

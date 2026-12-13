@@ -51,11 +51,19 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     if (state.ullc_is_primary && state.ullc_bound_port > 0) {
         std::snprintf(port_part, sizeof(port_part), " (:%u)", unsigned(state.ullc_bound_port));
     }
-    char health_part[48] = "";
+    char health_part[80] = "";
+    if (state.ullc_wifi_link_grade == 2u) {
+        std::snprintf(health_part, sizeof(health_part), "  •  Wi-Fi %u%%",
+                      unsigned(state.ullc_wifi_scale_pct));
+    } else if (state.ullc_wifi_link_grade == 1u) {
+        std::snprintf(health_part, sizeof(health_part), "  •  FEC");
+    }
     if (state.ullc_battery_pct <= 100u) {
-        std::snprintf(health_part, sizeof(health_part), "  •  %u%%%s",
+        char bat_tmp[24];
+        std::snprintf(bat_tmp, sizeof(bat_tmp), "  •  %u%%%s",
                       unsigned(state.ullc_battery_pct),
                       state.ullc_battery_charging ? "+" : "");
+        std::strncat(health_part, bat_tmp, sizeof(health_part) - std::strlen(health_part) - 1);
     }
     if (state.ullc_thermal_level >= 4u) {
         std::strncat(health_part, " CRIT", sizeof(health_part) - std::strlen(health_part) - 1);
@@ -182,7 +190,144 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
     }
     ImGui::PopStyleVar();
 
-    if (prof_x - 12.0f - rsz.x < bp0.x + 190.0f) {
+    // Rounded Remote Camera Control pill button ("Камера ▾" / "Cam ▾") right next to Profile
+    const char* cam_ctrl_lbl = (state.lang == UiLang::En) ? "Cam ▾" : "Камера ▾";
+    const ImVec2 ccsz = ImGui::CalcTextSize(cam_ctrl_lbl);
+    const float cam_btn_w = ccsz.x + 18.0f;
+    const float cam_btn_x = prof_x - 6.0f - cam_btn_w;
+    {
+        const ImVec2 ca(cam_btn_x, cy - 13.0f);
+        const ImVec2 cb(cam_btn_x + cam_btn_w, cy + 13.0f);
+        ImGui::SetCursorScreenPos(ca);
+        if (ImGui::InvisibleButton("##ullc_cam_ctrl_btn", ImVec2(cam_btn_w, 26.0f))) {
+            ImGui::OpenPopup("##ullc_cam_ctrl_popup");
+        }
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const bool active_mod = (state.cam_ctrl_lens != 0 || std::fabs(state.cam_ctrl_zoom - 1.0f) > 0.05f ||
+                                 state.cam_ctrl_ev_x10 != 0 || state.cam_ctrl_af_locked || state.cam_ctrl_ae_locked);
+        dl->AddRectFilled(ca, cb,
+                          active_mod ? IM_COL32(16, 185, 129, 85)
+                                     : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16)),
+                          8.0f);
+        dl->AddRect(ca, cb,
+                    active_mod ? IM_COL32(52, 211, 153, 210) : IM_COL32(255, 255, 255, 42),
+                    8.0f);
+        dl->AddText(ImVec2(ca.x + 9.0f, cy - ccsz.y * 0.5f),
+                    IM_COL32(236, 242, 250, 245),
+                    cam_ctrl_lbl);
+    }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
+    if (ImGui::BeginPopup("##ullc_cam_ctrl_popup")) {
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "Remote Lens Switch" : "Об'єктив камери (LVSP)");
+        struct LensOpt { int id; int zoom_x100; const char* lbl; };
+        const LensOpt lenses[4] = {
+            {1, 50,  "0.5×"},
+            {0, 100, "1×"},
+            {2, 500, "5×"},
+            {3, 100, "Front"},
+        };
+        for (int li = 0; li < 4; ++li) {
+            if (li > 0) ImGui::SameLine(0.0f, 6.0f);
+            const bool sel = (state.cam_ctrl_lens == lenses[li].id);
+            if (sel) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(37, 99, 235, 200));
+            if (ImGui::Button(lenses[li].lbl, ImVec2(52.0f, 26.0f))) {
+                if (cbs.on_camera_ctrl) {
+                    RemoteCameraCtrlAction a{};
+                    a.lens = lenses[li].id;
+                    a.zoom_x100 = lenses[li].zoom_x100;
+                    cbs.on_camera_ctrl(a);
+                }
+            }
+            if (sel) ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "Optical / Digital Zoom" : "Плавний зум");
+        float z_val = state.cam_ctrl_zoom;
+        ImGui::SetNextItemWidth(226.0f);
+        if (ImGui::SliderFloat("##rem_cam_zoom", &z_val, 0.5f, 6.0f, "%.1f×")) {
+            state.cam_ctrl_zoom = z_val;
+            if (cbs.on_camera_ctrl) {
+                RemoteCameraCtrlAction a{};
+                a.zoom_x100 = std::clamp(int(std::lround(z_val * 100.0f)), 50, 600);
+                cbs.on_camera_ctrl(a);
+            }
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "Focus & Exposure Lock" : "Фокус та експозиція");
+        if (ImGui::Button(state.lang == UiLang::En ? "Auto AF" : "Авто AF", ImVec2(72.0f, 25.0f))) {
+            if (cbs.on_camera_ctrl) {
+                RemoteCameraCtrlAction a{};
+                a.af_mode = 1;
+                cbs.on_camera_ctrl(a);
+            }
+        }
+        ImGui::SameLine(0.0f, 6.0f);
+        const bool af_lk = state.cam_ctrl_af_locked;
+        if (af_lk) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(217, 119, 6, 200));
+        if (ImGui::Button("AF Lock", ImVec2(72.0f, 25.0f))) {
+            if (cbs.on_camera_ctrl) {
+                RemoteCameraCtrlAction a{};
+                a.af_mode = af_lk ? 1 : 2;
+                cbs.on_camera_ctrl(a);
+            }
+        }
+        if (af_lk) ImGui::PopStyleColor();
+        ImGui::SameLine(0.0f, 6.0f);
+        const bool ae_lk = state.cam_ctrl_ae_locked;
+        if (ae_lk) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(217, 119, 6, 200));
+        if (ImGui::Button("AE Lock", ImVec2(70.0f, 25.0f))) {
+            if (cbs.on_camera_ctrl) {
+                RemoteCameraCtrlAction a{};
+                a.ae_lock = ae_lk ? 0 : 1;
+                cbs.on_camera_ctrl(a);
+            }
+        }
+        if (ae_lk) ImGui::PopStyleColor();
+
+        ImGui::Spacing();
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "Exposure Bias (EV)" : "Корекція експозиції (EV)");
+        const int ev_steps[5] = {-10, -5, 0, 5, 10};
+        const char* ev_lbls[5] = {"-1.0", "-0.5", "0.0", "+0.5", "+1.0"};
+        for (int ei = 0; ei < 5; ++ei) {
+            if (ei > 0) ImGui::SameLine(0.0f, 5.0f);
+            const bool esel = (state.cam_ctrl_ev_x10 == ev_steps[ei]);
+            if (esel) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(37, 99, 235, 200));
+            if (ImGui::Button(ev_lbls[ei], ImVec2(41.0f, 24.0f))) {
+                if (cbs.on_camera_ctrl) {
+                    RemoteCameraCtrlAction a{};
+                    a.ev_x10 = ev_steps[ei];
+                    cbs.on_camera_ctrl(a);
+                }
+            }
+            if (esel) ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::Button(state.lang == UiLang::En ? "Reset Camera to Auto (1×)"
+                                                   : "Скинути в Авто (1×, AF, 0 EV)",
+                          ImVec2(226.0f, 26.0f))) {
+            if (cbs.on_camera_ctrl) {
+                RemoteCameraCtrlAction a{};
+                a.reset_auto = true;
+                cbs.on_camera_ctrl(a);
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+
+    if (cam_btn_x - 12.0f - rsz.x < bp0.x + 190.0f) {
         std::snprintf(right_txt, sizeof(right_txt),
                       "%s%s  •  %.0f fps  •  %.1f Мбіт/с%s",
                       mode_lbl, port_part,
@@ -205,9 +350,9 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                              IM_COL32(230, 232, 240, 240), state.fullscreen);
     }
 
-    const float right_txt_x = std::max(bp0.x + 150.0f, prof_x - 12.0f - rsz.x);
-    if (right_txt_x < prof_x - 8.0f) {
-        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(prof_x - 6.0f, bp1.y), true);
+    const float right_txt_x = std::max(bp0.x + 150.0f, cam_btn_x - 12.0f - rsz.x);
+    if (right_txt_x < cam_btn_x - 8.0f) {
+        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(cam_btn_x - 6.0f, bp1.y), true);
         dl->AddText(ImVec2(right_txt_x, cy - rsz.y * 0.5f), IM_COL32(226, 232, 240, 240), right_txt);
         dl->PopClipRect();
     }
@@ -465,11 +610,16 @@ void render_quad_multiview(AppState& state, const std::array<const VideoTexture*
                 std::snprintf(bat_part, sizeof(bat_part), " • %u%%%s",
                               unsigned(tile.battery_pct), tile.battery_charging ? "+" : "");
             }
-            char therm_part[24] = "";
+            char therm_part[40] = "";
+            if (tile.wifi_link_grade == 2u) {
+                std::snprintf(therm_part, sizeof(therm_part), " • Wi-Fi %u%%", unsigned(tile.wifi_rate_scale_pct));
+            } else if (tile.wifi_link_grade == 1u) {
+                std::snprintf(therm_part, sizeof(therm_part), " • FEC");
+            }
             if (tile.thermal_level >= 4u) {
-                std::snprintf(therm_part, sizeof(therm_part), " • CRIT");
+                std::strncat(therm_part, " • CRIT", sizeof(therm_part) - std::strlen(therm_part) - 1);
             } else if (tile.thermal_level >= 3u) {
-                std::snprintf(therm_part, sizeof(therm_part), " • SEV");
+                std::strncat(therm_part, " • SEV", sizeof(therm_part) - std::strlen(therm_part) - 1);
             }
             std::snprintf(pill_txt, sizeof(pill_txt), "%d. %s  •  %s  •  %.1fM  •  %s%s%s",
                           i + 1,
