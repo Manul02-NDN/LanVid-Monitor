@@ -107,7 +107,82 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                     grid_lbl);
     }
 
-    if (grid_x - 12.0f - rsz.x < bp0.x + 190.0f) {
+    // Rounded FPS & Bitrate Profile pill button right next to "2x2 Grid"
+    char prof_lbl[48];
+    char p_fps[16];
+    char p_br[16];
+    if (state.ullc_target_fps > 0) std::snprintf(p_fps, sizeof(p_fps), "%dp", state.ullc_target_fps);
+    else std::snprintf(p_fps, sizeof(p_fps), "Auto");
+    if (state.ullc_target_kbps > 0) std::snprintf(p_br, sizeof(p_br), "%dM", state.ullc_target_kbps / 1000);
+    else std::snprintf(p_br, sizeof(p_br), "AutoM");
+    std::snprintf(prof_lbl, sizeof(prof_lbl), "%s · %s", p_fps, p_br);
+    const ImVec2 psz = ImGui::CalcTextSize(prof_lbl);
+    const float prof_btn_w = psz.x + 18.0f;
+    const float prof_x = grid_x - 6.0f - prof_btn_w;
+    {
+        const ImVec2 pa(prof_x, cy - 13.0f);
+        const ImVec2 pb(prof_x + prof_btn_w, cy + 13.0f);
+        ImGui::SetCursorScreenPos(pa);
+        if (ImGui::InvisibleButton("##ullc_prof_btn", ImVec2(prof_btn_w, 26.0f))) {
+            ImGui::OpenPopup("##ullc_profile_popup");
+        }
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const bool custom = (state.ullc_target_fps > 0 || state.ullc_target_kbps > 0);
+        dl->AddRectFilled(pa, pb,
+                          custom ? IM_COL32(37, 99, 235, 95)
+                                 : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16)),
+                          8.0f);
+        dl->AddRect(pa, pb,
+                    custom ? IM_COL32(96, 165, 250, 210) : IM_COL32(255, 255, 255, 42),
+                    8.0f);
+        dl->AddText(ImVec2(pa.x + 9.0f, cy - psz.y * 0.5f),
+                    IM_COL32(236, 242, 250, 245),
+                    prof_lbl);
+    }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+    if (ImGui::BeginPopup("##ullc_profile_popup")) {
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "Frame Rate (FPS)" : "Частота кадрів (FPS)");
+        const int fps_opts[6] = {0, 24, 25, 30, 50, 60};
+        for (int f : fps_opts) {
+            char fl[40];
+            if (f == 0) {
+                std::snprintf(fl, sizeof(fl), "%s",
+                              state.lang == UiLang::En ? "Auto (Camera Selection)" : "Авто (від камери)");
+            } else {
+                std::snprintf(fl, sizeof(fl), "%d fps", f);
+            }
+            if (ImGui::MenuItem(fl, nullptr, state.ullc_target_fps == f)) {
+                if (cbs.on_set_ullc_profile) cbs.on_set_ullc_profile(f, state.ullc_target_kbps);
+            }
+        }
+        ImGui::Separator();
+        ImGui::TextColored(pal.text_muted, "%s",
+                           state.lang == UiLang::En ? "ULLC-HE Bitrate" : "Бітрейт ULLC-HE");
+        struct BrOpt { int kbps; const char* uk; const char* en; };
+        const BrOpt br_opts[8] = {
+            {0,     "Авто Tally (40 / 15 Мбіт/с)", "Auto Tally (40 / 15 Mbps)"},
+            {6000,  "6 Мбіт/с (Економ Wi-Fi)",     "6 Mbps (Eco Wi-Fi)"},
+            {10000, "10 Мбіт/с (Легкий Wi-Fi)",    "10 Mbps (Light Wi-Fi)"},
+            {15000, "15 Мбіт/с (Стандарт Wi-Fi)",  "15 Mbps (Standard Wi-Fi)"},
+            {25000, "25 Мбіт/с",                   "25 Mbps"},
+            {40000, "40 Мбіт/с (Студія HQ)",       "40 Mbps (Studio HQ)"},
+            {55000, "55 Мбіт/с",                   "55 Mbps"},
+            {65000, "65 Мбіт/с",                   "65 Mbps"},
+        };
+        for (const auto& bo : br_opts) {
+            const char* bl = (state.lang == UiLang::En) ? bo.en : bo.uk;
+            if (ImGui::MenuItem(bl, nullptr, state.ullc_target_kbps == bo.kbps)) {
+                if (cbs.on_set_ullc_profile) cbs.on_set_ullc_profile(state.ullc_target_fps, bo.kbps);
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+
+    if (prof_x - 12.0f - rsz.x < bp0.x + 190.0f) {
         std::snprintf(right_txt, sizeof(right_txt),
                       "%s%s  •  %.0f fps  •  %.1f Мбіт/с%s",
                       mode_lbl, port_part,
@@ -130,9 +205,9 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
                              IM_COL32(230, 232, 240, 240), state.fullscreen);
     }
 
-    const float right_txt_x = std::max(bp0.x + 150.0f, grid_x - 12.0f - rsz.x);
-    if (right_txt_x < grid_x - 8.0f) {
-        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(grid_x - 6.0f, bp1.y), true);
+    const float right_txt_x = std::max(bp0.x + 150.0f, prof_x - 12.0f - rsz.x);
+    if (right_txt_x < prof_x - 8.0f) {
+        dl->PushClipRect(ImVec2(right_txt_x, bp0.y), ImVec2(prof_x - 6.0f, bp1.y), true);
         dl->AddText(ImVec2(right_txt_x, cy - rsz.y * 0.5f), IM_COL32(226, 232, 240, 240), right_txt);
         dl->PopClipRect();
     }
@@ -725,9 +800,9 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
 
     // Show rounded semi-transparent top bar (auto-hides after 2.5 s mouse idle when streaming!)
     const bool recent_mouse = (now_ms <= state.last_mouse_move_ms + 2500ull);
-    const bool popup_open = ImGui::IsPopupOpen("##hud_src_popup");
+    const bool popup_open = ImGui::IsPopupOpen("##hud_src_popup") || ImGui::IsPopupOpen("##ullc_profile_popup");
     if (state.ullc_active || !state.ullc_cameras.empty() || state.view_mode == MonitorViewMode::Quad2x2) {
-        if (state.hud_pinned || recent_mouse || !show_video) {
+        if (state.hud_pinned || popup_open || recent_mouse || !show_video) {
             render_ullc_floating_top_bar(state, vp0, vp1, pal, fonts, cbs);
         }
     } else {

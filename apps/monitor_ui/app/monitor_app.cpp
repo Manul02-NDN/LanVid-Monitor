@@ -110,6 +110,8 @@ void MonitorApp::save_ui_prefs() const {
     out << "scale=" << state_.ui_scale << "\n";
     out << "hud_pinned=" << (state_.hud_pinned ? 1 : 0) << "\n";
     out << "view_mode=" << (state_.view_mode == MonitorViewMode::Quad2x2 ? "quad" : "solo") << "\n";
+    out << "ullc_target_fps=" << state_.ullc_target_fps << "\n";
+    out << "ullc_target_kbps=" << state_.ullc_target_kbps << "\n";
     if (!state_.selected_ullc_uuid.empty()) {
         out << "selected_ullc_uuid=" << state_.selected_ullc_uuid << "\n";
     }
@@ -131,7 +133,21 @@ void MonitorApp::load_ui_prefs() {
         else if (k == "hud_pinned") state_.hud_pinned = (v == "1");
         else if (k == "view_mode") state_.view_mode = (v == "quad") ? MonitorViewMode::Quad2x2 : MonitorViewMode::Solo;
         else if (k == "selected_ullc_uuid") state_.selected_ullc_uuid = v;
+        else if (k == "ullc_target_fps") {
+            const int f = std::atoi(v.c_str());
+            state_.ullc_target_fps = (f == 24 || f == 25 || f == 30 || f == 50 || f == 60) ? f : 0;
+        } else if (k == "ullc_target_kbps") {
+            const int kb = std::atoi(v.c_str());
+            state_.ullc_target_kbps = (kb >= 3000 && kb <= 80000) ? kb : 0;
+        }
     }
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    {
+        std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+        coord_target_fps_ = state_.ullc_target_fps;
+        coord_target_kbps_ = state_.ullc_target_kbps;
+    }
+#endif
 }
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
@@ -167,6 +183,7 @@ void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
         active_cam_ip_ = cam.ip;
         active_cam_lvsp_port_ = cam.lvsp_port ? cam.lvsp_port : 5029;
         active_cam_name_ = cam.name;
+        sync_monitor_tally_states();
         return;
     }
     stop_current_ullc(true);
@@ -196,13 +213,16 @@ void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
         state_.ullc_active = true;
         state_.ullc_is_primary = ust.is_primary;
 
-        std::lock_guard<std::mutex> lk(ullc_coord_mu_);
-        coord_stream_id_ = cam.stream_id;
-        coord_bound_port_ = ust.bound_udp_port;
-        coord_is_primary_ = ust.is_primary;
-        coord_rx_packets_ = ust.rx_packets;
-        coord_cam_ip_ = active_cam_ip_;
-        coord_cam_lvsp_port_ = active_cam_lvsp_port_;
+        {
+            std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+            coord_stream_id_ = cam.stream_id;
+            coord_bound_port_ = ust.bound_udp_port;
+            coord_is_primary_ = ust.is_primary;
+            coord_rx_packets_ = ust.rx_packets;
+            coord_cam_ip_ = active_cam_ip_;
+            coord_cam_lvsp_port_ = active_cam_lvsp_port_;
+        }
+        sync_monitor_tally_states();
     } else {
         ullc_engine_.reset();
     }
@@ -228,6 +248,29 @@ void MonitorApp::stop_quad_tile(int idx, bool allow_lvsp_stop) {
     state_.quad_tiles[size_t(idx)] = QuadTileState{};
 }
 
+void MonitorApp::sync_monitor_tally_states() {
+    if (state_.view_mode == MonitorViewMode::Solo) {
+        if (ullc_engine_) {
+            ullc_engine_->set_obs_tally_state(2u);
+            for (auto& s : quad_slots_) {
+                if (s.engine) s.engine->set_obs_tally_state(1u);
+            }
+        } else {
+            const int si = std::clamp(state_.solo_tile_index, 0, 3);
+            for (int i = 0; i < 4; ++i) {
+                if (quad_slots_[size_t(i)].engine) {
+                    quad_slots_[size_t(i)].engine->set_obs_tally_state((i == si) ? 2u : 1u);
+                }
+            }
+        }
+    } else {
+        if (ullc_engine_) ullc_engine_->set_obs_tally_state(1u);
+        for (auto& s : quad_slots_) {
+            if (s.engine) s.engine->set_obs_tally_state(1u);
+        }
+    }
+}
+
 void MonitorApp::stop_all_quad_tiles(bool allow_lvsp_stop) {
     for (int i = 0; i < 4; ++i) {
         stop_quad_tile(i, allow_lvsp_stop);
@@ -236,25 +279,67 @@ void MonitorApp::stop_all_quad_tiles(bool allow_lvsp_stop) {
 
 void MonitorApp::sync_quad_receivers() {
     if (cli_pinned_ullc_) return;
-    // Collect up to 4 ULLC-capable discovered cameras
-    std::vector<const DiscoveredUllcCamera*> target;
-    target.reserve(4);
+    // Collect discovered ULLC-capable cameras
+    std::vector<const DiscoveredUllcCamera*> discovered;
+    discovered.reserve(8);
     for (const auto& c : state_.ullc_cameras) {
         if (c.supports_ullc && c.stream_id != 0) {
-            target.push_back(&c);
-            if (target.size() == 4) break;
+            discovered.push_back(&c);
         }
     }
 
-    // If a Solo ullc_engine_ is currently running and matches one of the target cameras, hand it off seamlessly!
+    // 1. Preserve existing tile assignments so mDNS reply arrival order or a single missed broadcast
+    //    NEVER swaps tile numbers (1..4) or bounces a live stream with LVSP_ULLC_STOP!
+    std::array<const DiscoveredUllcCamera*, 4> assigned{nullptr, nullptr, nullptr, nullptr};
     for (size_t i = 0; i < 4; ++i) {
         auto& slot = quad_slots_[i];
-        if (i >= target.size()) {
-            if (slot.engine) stop_quad_tile(int(i), true);
+        if (!slot.engine || slot.stream_id == 0) continue;
+        const DiscoveredUllcCamera* match = nullptr;
+        for (const auto* c : discovered) {
+            if (c->stream_id == slot.stream_id) {
+                match = c;
+                break;
+            }
+        }
+        if (match) {
+            slot.missed_disc_scans = 0;
+            assigned[i] = match;
+        } else if (++slot.missed_disc_scans < 6u) {
+            // Keep running tile alive across transient Wi-Fi mDNS broadcast loss (~9.6 s grace)
+            continue;
+        } else {
+            stop_quad_tile(int(i), true);
             state_.quad_tiles[i] = QuadTileState{};
+        }
+    }
+
+    // 2. Place any newly discovered cameras into empty tile slots [0..3]
+    for (const auto* c : discovered) {
+        bool already_in_grid = false;
+        for (size_t i = 0; i < 4; ++i) {
+            if ((assigned[i] && assigned[i]->stream_id == c->stream_id) ||
+                (quad_slots_[i].engine && quad_slots_[i].stream_id == c->stream_id)) {
+                already_in_grid = true;
+                break;
+            }
+        }
+        if (already_in_grid) continue;
+        for (size_t i = 0; i < 4; ++i) {
+            if (!assigned[i] && !quad_slots_[i].engine) {
+                assigned[i] = c;
+                break;
+            }
+        }
+    }
+
+    // 3. Start or refresh each tile [0..3]
+    for (size_t i = 0; i < 4; ++i) {
+        auto& slot = quad_slots_[i];
+        if (!assigned[i]) {
+            if (!slot.engine) state_.quad_tiles[i] = QuadTileState{};
             continue;
         }
-        const DiscoveredUllcCamera& cam = *target[i];
+        const DiscoveredUllcCamera& cam = *assigned[i];
         if (slot.engine && slot.stream_id == cam.stream_id) {
             slot.ip = cam.ip;
             slot.lvsp_port = cam.lvsp_port ? cam.lvsp_port : 5029;
@@ -317,6 +402,7 @@ void MonitorApp::sync_quad_receivers() {
             qc.cam_lvsp_port = slot.lvsp_port;
         }
     }
+    sync_monitor_tally_states();
 }
 
 void MonitorApp::run_lvsp_discovery_worker() {
@@ -324,10 +410,12 @@ void MonitorApp::run_lvsp_discovery_worker() {
     uint16_t client_sid = 0;
     std::string client_ip;
     bool prev_primary = false;
+    uint64_t solo_applied_prof_rev = 0;
     std::array<LvUllcPcClientHandle*, 4> quad_lvsp{};
     std::array<uint16_t, 4> quad_client_sid{};
     std::array<std::string, 4> quad_client_ip{};
     std::array<bool, 4> quad_prev_primary{};
+    std::array<uint64_t, 4> quad_applied_prof_rev{};
     std::array<std::chrono::steady_clock::time_point, 4> quad_last_conn{};
     for (auto& tp : quad_last_conn) tp = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     auto last_disc = std::chrono::steady_clock::now() - std::chrono::seconds(5);
@@ -347,6 +435,9 @@ void MonitorApp::run_lvsp_discovery_worker() {
         uint64_t cur_rx_pkts = 0;
         std::string cur_ip;
         uint16_t cur_lvsp_port = 5029;
+        uint64_t cur_prof_rev = 1;
+        int cur_target_fps = 0;
+        int cur_target_kbps = 0;
         {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
             stops.swap(pending_stops_);
@@ -356,7 +447,14 @@ void MonitorApp::run_lvsp_discovery_worker() {
             cur_rx_pkts = coord_rx_packets_;
             cur_ip = coord_cam_ip_;
             cur_lvsp_port = coord_cam_lvsp_port_ ? coord_cam_lvsp_port_ : 5029;
+            cur_prof_rev = coord_profile_rev_;
+            cur_target_fps = coord_target_fps_;
+            cur_target_kbps = coord_target_kbps_;
         }
+        const uint32_t eff_on_air_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : 40000u;
+        const uint32_t eff_pvw_kbps = (cur_target_kbps >= 3000) ? uint32_t(cur_target_kbps) : 15000u;
+        const uint8_t eff_auto_tally = (cur_target_kbps == 0) ? 1u : 0u;
+        const uint32_t eff_fps_u32 = (cur_target_fps >= 15 && cur_target_fps <= 60) ? uint32_t(cur_target_fps) : 0u;
 
         for (const auto& s : stops) {
             if (!s.ip.empty() && s.stream_id != 0) {
@@ -435,14 +533,15 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.rx_intercom_port = 5022;
                         scmd.width = 1920;
                         scmd.height = 1080;
-                        scmd.fps = 60;
-                        scmd.on_air_kbps = 40000;
-                        scmd.preview_kbps = 40000;
-                        scmd.auto_tally_bitrate = 0;
-                        scmd.initial_tally = 2;  // Standalone Monitor Primary defaults to crisp On-Air 40 Mbps Studio HQ
+                        scmd.fps = eff_fps_u32;
+                        scmd.on_air_kbps = eff_on_air_kbps;
+                        scmd.preview_kbps = eff_pvw_kbps;
+                        scmd.auto_tally_bitrate = eff_auto_tally;
+                        scmd.initial_tally = 2;  // Standalone Monitor Solo defaults to crisp On-Air Studio HQ
 
                         LV_UllcStartAck ack{};
                         if (lv_ullc_pc_client_send_start(lvsp_client, &scmd, &ack, 800) == 0 && ack.status == 0) {
+                            solo_applied_prof_rev = cur_prof_rev;
                             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
                             worker_epoch_id_ = ack.epoch_id ? ack.epoch_id : 1u;
                             worker_hal_p50_us_ = ack.t_hal_p50_us;
@@ -452,10 +551,26 @@ void MonitorApp::run_lvsp_discovery_worker() {
                             lv_ullc_pc_client_destroy(lvsp_client);
                             lvsp_client = nullptr;
                         }
+                    } else {
+                        solo_applied_prof_rev = cur_prof_rev;
                     }
                 } else {
                     lv_ullc_pc_client_destroy(lvsp_client);
                     lvsp_client = nullptr;
+                }
+            }
+
+            if (lvsp_client && solo_applied_prof_rev != cur_prof_rev) {
+                LV_UllcReconfigCmd rcmd{};
+                rcmd.stream_id = cur_sid;
+                rcmd.width = 0;
+                rcmd.height = 0;
+                rcmd.fps = eff_fps_u32;
+                rcmd.on_air_kbps = eff_on_air_kbps;
+                rcmd.preview_kbps = eff_pvw_kbps;
+                rcmd.auto_tally_bitrate = eff_auto_tally;
+                if (lv_ullc_pc_client_send_reconfig(lvsp_client, &rcmd) == 0) {
+                    solo_applied_prof_rev = cur_prof_rev;
                 }
             }
 
@@ -533,14 +648,15 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         scmd.rx_intercom_port = 5022;
                         scmd.width = 1920;
                         scmd.height = 1080;
-                        scmd.fps = 60;
-                        scmd.on_air_kbps = 45000;
-                        scmd.preview_kbps = 25000;
-                        scmd.auto_tally_bitrate = 1;
-                        scmd.initial_tally = 1;  // Quad Multiview standalone Primary defaults to crisp 25 Mbps preview
+                        scmd.fps = eff_fps_u32;
+                        scmd.on_air_kbps = eff_on_air_kbps;
+                        scmd.preview_kbps = eff_pvw_kbps;
+                        scmd.auto_tally_bitrate = eff_auto_tally;
+                        scmd.initial_tally = 1;  // Quad Multiview standalone Primary defaults to Preview; Solo promotes via C(t)!
 
                         LV_UllcStartAck ack{};
                         if (lv_ullc_pc_client_send_start(qcli, &scmd, &ack, 800) == 0 && ack.status == 0) {
+                            quad_applied_prof_rev[qi] = cur_prof_rev;
                             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
                             quad_coord_[qi].epoch_id = ack.epoch_id ? ack.epoch_id : 1u;
                             quad_coord_[qi].hal_p50_us = ack.t_hal_p50_us;
@@ -553,12 +669,27 @@ void MonitorApp::run_lvsp_discovery_worker() {
                             qcli = nullptr;
                         }
                     } else {
+                        quad_applied_prof_rev[qi] = cur_prof_rev;
                         std::lock_guard<std::mutex> lk(ullc_coord_mu_);
                         quad_coord_[qi].lvsp_connected = true;
                     }
                 } else {
                     lv_ullc_pc_client_destroy(qcli);
                     qcli = nullptr;
+                }
+            }
+
+            if (qcli && quad_applied_prof_rev[qi] != cur_prof_rev) {
+                LV_UllcReconfigCmd rcmd{};
+                rcmd.stream_id = qc.stream_id;
+                rcmd.width = 0;
+                rcmd.height = 0;
+                rcmd.fps = eff_fps_u32;
+                rcmd.on_air_kbps = eff_on_air_kbps;
+                rcmd.preview_kbps = eff_pvw_kbps;
+                rcmd.auto_tally_bitrate = eff_auto_tally;
+                if (lv_ullc_pc_client_send_reconfig(qcli, &rcmd) == 0) {
+                    quad_applied_prof_rev[qi] = cur_prof_rev;
                 }
             }
 
@@ -614,6 +745,8 @@ void MonitorApp::set_view_mode(MonitorViewMode mode, uint64_t now_ms) {
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     if (mode == MonitorViewMode::Quad2x2) {
         sync_quad_receivers();
+    } else {
+        sync_monitor_tally_states();
     }
 #endif
     if (mode == MonitorViewMode::Quad2x2) {
@@ -629,6 +762,7 @@ void MonitorApp::open_quad_tile_solo(int tile_idx, uint64_t now_ms) {
         state_.solo_tile_index = tile_idx;
         state_.selected_ullc_uuid = quad_slots_[size_t(tile_idx)].uuid;
         state_.view_mode = MonitorViewMode::Solo;
+        sync_monitor_tally_states();
         state_.show_toast(quad_slots_[size_t(tile_idx)].name, now_ms);
         save_ui_prefs();
         return;
@@ -648,6 +782,7 @@ void MonitorApp::select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms
         if (quad_slots_[size_t(i)].engine && quad_slots_[size_t(i)].uuid == cam_uuid) {
             state_.solo_tile_index = i;
             state_.view_mode = MonitorViewMode::Solo;
+            sync_monitor_tally_states();
             save_ui_prefs();
             state_.show_toast(quad_slots_[size_t(i)].name + " (" + quad_slots_[size_t(i)].ip + ")", now_ms);
             return;
@@ -666,6 +801,34 @@ void MonitorApp::select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms
 #else
     (void)now_ms;
 #endif
+}
+
+void MonitorApp::set_ullc_stream_profile(int target_fps, int target_kbps, uint64_t now_ms) {
+    const int clean_fps = (target_fps == 24 || target_fps == 25 || target_fps == 30 ||
+                           target_fps == 50 || target_fps == 60)
+                              ? target_fps
+                              : 0;
+    const int clean_kbps = (target_kbps >= 3000 && target_kbps <= 80000) ? target_kbps : 0;
+    state_.ullc_target_fps = clean_fps;
+    state_.ullc_target_kbps = clean_kbps;
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    {
+        std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+        coord_target_fps_ = clean_fps;
+        coord_target_kbps_ = clean_kbps;
+        ++coord_profile_rev_;
+    }
+#endif
+    save_ui_prefs();
+    char msg[128];
+    char fps_s[32];
+    char br_s[32];
+    if (clean_fps > 0) std::snprintf(fps_s, sizeof(fps_s), "%d fps", clean_fps);
+    else std::snprintf(fps_s, sizeof(fps_s), "%s", state_.lang == UiLang::En ? "Auto FPS" : "Авто FPS");
+    if (clean_kbps > 0) std::snprintf(br_s, sizeof(br_s), "%d %s", clean_kbps / 1000, state_.lang == UiLang::En ? "Mbps" : "Мбіт/с");
+    else std::snprintf(br_s, sizeof(br_s), "%s", state_.lang == UiLang::En ? "Auto Tally" : "Авто Tally");
+    std::snprintf(msg, sizeof(msg), "ULLC-HE: %s · %s", fps_s, br_s);
+    state_.show_toast(msg, now_ms);
 }
 
 bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunchOptions& opts) {
@@ -741,6 +904,7 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         ucfg.is_obs_host = false;
         ucfg.compute_slot_hash = opts.ullc_audit_hash;
         if (ullc_engine_->start(ucfg)) {
+            ullc_engine_->set_obs_tally_state(2u);
             const auto ust = ullc_engine_->stats();
             ullc_port_ = ust.bound_udp_port;
             state_.active_ullc_stream_id = ullc_stream_id_;
@@ -1343,6 +1507,9 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         };
         mcbs.on_set_view_mode = [&](MonitorViewMode mode) {
             set_view_mode(mode, now_ms);
+        };
+        mcbs.on_set_ullc_profile = [&](int target_fps, int target_kbps) {
+            set_ullc_stream_profile(target_fps, target_kbps, now_ms);
         };
         mcbs.on_refresh_ullc_cameras = [&]() {
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)

@@ -75,6 +75,7 @@ public:
     void set_view_mode(MonitorViewMode mode, uint64_t now_ms);
     void open_quad_tile_solo(int tile_idx, uint64_t now_ms);
     void select_ullc_camera(const std::string& cam_uuid, uint64_t now_ms);
+    void set_ullc_stream_profile(int target_fps, int target_kbps, uint64_t now_ms);
 
     uint16_t bound_video_port() const noexcept { return state_.telemetry.bound_video_port; }
     lvm::Monitor& monitor() noexcept { return monitor_; }
@@ -96,6 +97,7 @@ private:
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);
     void stop_current_ullc(bool allow_lvsp_stop);
     void sync_quad_receivers();
+    void sync_monitor_tally_states();
     void stop_quad_tile(int idx, bool allow_lvsp_stop);
     void stop_all_quad_tiles(bool allow_lvsp_stop);
     void run_lvsp_discovery_worker();
@@ -142,6 +144,7 @@ private:
         uint64_t fps_prev_seq = 0;
         uint64_t fps_prev_ms = 0;
         double measured_fps = 0.0;
+        uint32_t missed_disc_scans = 0;
     };
     std::array<QuadSlotRuntime, 4> quad_slots_{};
     std::array<QuadSlotCoord, 4> quad_coord_{};
@@ -179,6 +182,9 @@ private:
     uint32_t worker_hal_p50_us_ = 0;
     uint16_t worker_ctrl_port_ = 0;
     bool worker_has_epoch_update_ = false;
+    uint64_t coord_profile_rev_ = 1;
+    int coord_target_fps_ = 0;
+    int coord_target_kbps_ = 0;
 #endif
 #endif
     lvm::Monitor monitor_;

@@ -15,6 +15,7 @@ struct MonitorViewCallbacks {
     std::function<void(const std::string&)> on_select_ullc_camera;
     std::function<void(int)> on_open_tile_solo;
     std::function<void(MonitorViewMode)> on_set_view_mode;
+    std::function<void(int, int)> on_set_ullc_profile;
     std::function<void()> on_refresh_ullc_cameras;
     std::function<void()> on_request_idr;
     std::function<void()> on_save_snapshot;

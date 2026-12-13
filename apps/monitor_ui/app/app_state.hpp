@@ -137,6 +137,8 @@ struct AppState {
     float ullc_audio_rms_dbfs = -120.0f;
     float ullc_qdel_p99_ms = 0.0f;
     float ullc_bitrate_mbps = 0.0f;
+    int ullc_target_fps = 0;       // 0=Auto (Camera), 24, 25, 30, 50, 60
+    int ullc_target_kbps = 0;      // 0=Auto Tally (40/15M), or 6000..65000 kbps
     bool ullc_firewall_blocked = false;
     bool diag_igpu_with_dgpu = false;
     bool diag_qwave_stopped = false;
