@@ -85,6 +85,9 @@ if(LVM_BUILD_SHARED)
 endif()
 
 add_executable(lanvid_monitor_app ${LVM_UI_SOURCES})
+if(WIN32)
+  target_sources(lanvid_monitor_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/resources/lanvid_monitor.rc)
+endif()
 set_target_properties(lanvid_monitor_app PROPERTIES
   OUTPUT_NAME "LanVidMonitor"
 )
