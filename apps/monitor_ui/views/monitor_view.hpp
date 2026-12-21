@@ -19,6 +19,13 @@ struct MonitorViewCallbacks {
     std::function<void()> on_toggle_solo_vcam;
     std::function<void(int, int)> on_set_ullc_profile;
     std::function<void(const RemoteCameraCtrlAction&)> on_camera_ctrl;
+    std::function<void(int)> on_set_color_match_mode;
+    std::function<void(uint16_t)> on_set_color_master;
+    std::function<void(bool)> on_set_color_allow_phys;
+    std::function<void()> on_trigger_color_oneshot;
+    std::function<void()> on_reset_all_color_match;
+    std::function<void(int, const UiStreamColorTrim&)> on_update_slot_color_trim;
+    std::function<void(int)> on_reset_slot_color_match;
     std::function<void()> on_refresh_ullc_cameras;
     std::function<void()> on_request_idr;
     std::function<void()> on_save_snapshot;

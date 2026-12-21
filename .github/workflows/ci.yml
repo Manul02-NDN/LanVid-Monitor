@@ -35,6 +35,12 @@ jobs:
           repository: Manul02-NDN/lanvid
           path: _deps/lanvid
 
+      - name: Checkout ULLC Codec
+        uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/ullc-codec
+          path: _deps/ullc-codec
+
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -85,7 +91,8 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DLVM_BUILD_UI=ON \
-            -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+            -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk" \
+            -DULLC_CODEC_DIR="$PWD/_deps/ullc-codec"
           cmake --build build --parallel
 
       - name: Run Unit & Loopback Tests

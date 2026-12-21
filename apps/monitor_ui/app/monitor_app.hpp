@@ -17,6 +17,11 @@
 #include "app/video_texture.hpp"
 #include "lanvid_monitor/monitor_engine.hpp"
 #include "theme/studio_theme.hpp"
+#include <lanvid/lanvid_types.h>
+
+#if defined(LVM_HAS_COLOR_MATCH)
+#include <ullc/color_match_solver.hpp>
+#endif
 
 #if defined(_WIN32)
 struct ID3D11Device;
@@ -88,6 +93,15 @@ public:
     void set_ullc_stream_profile(int target_fps, int target_kbps, uint64_t now_ms);
     void send_ullc_camera_ctrl(const RemoteCameraCtrlAction& act, uint64_t now_ms);
 
+    // Studio Auto Camera Match controls
+    void set_color_match_mode(int mode, uint64_t now_ms);
+    void set_color_master_stream(uint16_t stream_id, uint64_t now_ms);
+    void set_color_allow_physical(bool allow, uint64_t now_ms);
+    void trigger_color_oneshot(uint64_t now_ms);
+    void reset_all_color_match(uint64_t now_ms);
+    void update_slot_color_trim(int slot_idx, const UiStreamColorTrim& trim, uint64_t now_ms);
+    void reset_slot_color_match(int slot_idx, uint64_t now_ms);
+
     uint16_t bound_video_port() const noexcept { return state_.telemetry.bound_video_port; }
     lvm::Monitor& monitor() noexcept { return monitor_; }
     AppState& state() noexcept { return state_; }
@@ -107,6 +121,8 @@ private:
     std::string ui_prefs_path() const;
     void render_toast(uint64_t now_ms, const StudioPalette& pal);
     void sync_lvsp_grid_slots();
+    void tick_color_match_coordinator(uint64_t now_ms);
+    void apply_lvsp_color_match_cpu(uint16_t stream_id, bool is_pgm, size_t slot_idx, LvmFrameView& fv);
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);
@@ -159,6 +175,13 @@ private:
         RemoteCameraCtrlAction act{};
         uint32_t seq = 0;
     };
+    struct PendingColorCtrlReq {
+        std::string ip;
+        uint16_t lvsp_port = 5029;
+        uint16_t stream_id = 0;
+        bool query_only = false;
+        LV_UllcCameraColorCtrlCmd cmd{};
+    };
     struct GridSlotCoord {
         uint16_t stream_id = 0;
         uint16_t bound_port = 0;
@@ -198,6 +221,7 @@ private:
     std::vector<DiscoveredUllcCamera> worker_discovered_;
     std::vector<PendingStopReq> pending_stops_;
     std::vector<PendingCamCtrlReq> pending_cam_ctrls_;
+    std::vector<PendingColorCtrlReq> pending_color_ctrls_;
     uint32_t cam_ctrl_seq_ = 0;
     uint16_t coord_stream_id_ = 0;
     uint16_t coord_bound_port_ = 0;
@@ -234,6 +258,17 @@ private:
     StudioFonts fonts_;
     bool theme_dirty_ = true;
     bool disable_config_io_ = false;
+
+#if defined(LVM_HAS_COLOR_MATCH)
+    ullc::UllcSharedColorMatchRegistry color_match_reg_;
+    ullc::StudioAutoMatchSolver color_solver_;
+    uint64_t last_color_solver_ms_ = 0;
+    std::array<uint64_t, kMaxGridSlots> lvsp_color_frame_ctr_{};
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    std::array<uint64_t, kMaxGridSlots> last_phys_query_ms_{};
+#endif
+    std::vector<uint8_t> lvsp_grade_scratch_;
+#endif
 };
 
 }  // namespace lvm::ui

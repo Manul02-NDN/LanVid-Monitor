@@ -365,6 +365,222 @@ void render_ullc_floating_top_bar(AppState& state, ImVec2 vp0, ImVec2 vp1, const
         controls_left_x = vcam_x;
     }
 
+    // Rounded Studio Auto Camera Match pill ("Автоколір ▾" / "Auto Match ▾")
+    {
+        const bool cm_on = (state.color_match_mode != 0);
+        const char* cm_lbl = (state.lang == UiLang::En)
+                                 ? (cm_on ? "Auto Match ●" : "Auto Match ▾")
+                                 : (cm_on ? "Автоколір ●" : "Автоколір ▾");
+        const ImVec2 cmsz = ImGui::CalcTextSize(cm_lbl);
+        const float cm_w  = cmsz.x + 18.0f;
+        const float cm_x  = controls_left_x - 6.0f - cm_w;
+        const ImVec2 cma(cm_x, cy - 13.0f);
+        const ImVec2 cmb(cm_x + cm_w, cy + 13.0f);
+        ImGui::SetCursorScreenPos(cma);
+        if (ImGui::InvisibleButton("##ullc_color_match_btn", ImVec2(cm_w, 26.0f))) {
+            if (!in_grid) {
+                state.color_inspect_slot = std::clamp(state.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+            }
+            ImGui::OpenPopup("##ullc_color_match_popup");
+        }
+        const bool hov = ImGui::IsItemHovered();
+        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        dl->AddRectFilled(cma, cmb,
+                          cm_on ? IM_COL32(217, 119, 6, 130)
+                                : (hov ? IM_COL32(255, 255, 255, 32) : IM_COL32(255, 255, 255, 16)),
+                          8.0f);
+        dl->AddRect(cma, cmb,
+                    cm_on ? IM_COL32(251, 191, 36, 230) : IM_COL32(255, 255, 255, 42),
+                    8.0f);
+        dl->AddText(ImVec2(cma.x + 9.0f, cy - cmsz.y * 0.5f),
+                    cm_on ? IM_COL32(254, 243, 199, 255) : IM_COL32(236, 242, 250, 245),
+                    cm_lbl);
+        controls_left_x = cm_x;
+    }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 11.0f));
+    if (ImGui::BeginPopup("##ullc_color_match_popup")) {
+        const bool en = (state.lang == UiLang::En);
+        ImGui::TextColored(pal.text_primary, "%s",
+                           en ? "Studio Auto Camera Match" : "Автозведення камер (Studio Auto Match)");
+        if (state.color_ref_hold) {
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextColored(ImVec4(0.98f, 0.75f, 0.14f, 1.0f), "%s",
+                               en ? "[Ref Hold]" : "[Утримання еталона]");
+        } else if (state.color_match_mode == 1) {
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextColored(state.color_oneshot_stage == 2 ? ImVec4(0.20f, 0.85f, 0.55f, 1.0f)
+                                                              : ImVec4(0.98f, 0.75f, 0.14f, 1.0f),
+                               "%s",
+                               state.color_oneshot_stage == 2 ? (en ? "[Locked]" : "[Зафіксовано]")
+                                                              : (en ? "[ISP Settling...]" : "[Фізика ISP...]"));
+        }
+
+        ImGui::Spacing();
+        const char* mode_lbls_uk[4] = {"Вимк.", "1 раз (Lock)", "Live", "Авто-норм."};
+        const char* mode_lbls_en[4] = {"Off", "One-Shot", "Live", "Neutral"};
+        for (int mi = 0; mi < 4; ++mi) {
+            if (mi > 0) ImGui::SameLine(0.0f, 5.0f);
+            const bool msel = (state.color_match_mode == mi);
+            if (msel) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(217, 119, 6, 215));
+            if (ImGui::Button(en ? mode_lbls_en[mi] : mode_lbls_uk[mi], ImVec2(72.0f, 25.0f))) {
+                if (cbs.on_set_color_match_mode) cbs.on_set_color_match_mode(mi);
+            }
+            if (msel) ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(16, 185, 129, 195));
+        if (ImGui::Button(en ? "Match & Lock All Now" : "Звести всі під еталон (Lock)", ImVec2(212.0f, 27.0f))) {
+            if (cbs.on_trigger_color_oneshot) cbs.on_trigger_color_oneshot();
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0f, 6.0f);
+        if (ImGui::Button(en ? "Reset All" : "Скинути", ImVec2(85.0f, 27.0f))) {
+            if (cbs.on_reset_all_color_match) cbs.on_reset_all_color_match();
+        }
+
+        bool allow_phys = state.color_allow_physical;
+        if (ImGui::Checkbox(en ? "Hybrid Physical ISP/UVC + Virtual GPU"
+                               : "Фізичне керування ISP/UVC + віртуальний GPU", &allow_phys)) {
+            if (cbs.on_set_color_allow_phys) cbs.on_set_color_allow_phys(allow_phys);
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextColored(pal.text_muted, "%s",
+                           en ? "Master Reference Camera (★)" : "Еталонна камера (★ Master)");
+        int active_cnt = 0;
+        for (int ti = 0; ti < int(kMaxGridSlots); ++ti) {
+            const auto& gt = state.grid_tiles[size_t(ti)];
+            if (!gt.assigned || gt.stream_id == 0u) continue;
+            if (active_cnt > 0 && (active_cnt % 3) != 0) ImGui::SameLine(0.0f, 5.0f);
+            ++active_cnt;
+            const bool is_m = (gt.stream_id == state.color_master_stream_id);
+            char mlbl[96];
+            std::snprintf(mlbl, sizeof(mlbl), "%s%d. %s##cm_m_%d",
+                          is_m ? "★ " : "", ti + 1, gt.name.c_str(), ti);
+            if (is_m) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(217, 119, 6, 220));
+            if (ImGui::Button(mlbl, ImVec2(98.0f, 24.0f))) {
+                if (cbs.on_set_color_master) cbs.on_set_color_master(gt.stream_id);
+            }
+            if (is_m) ImGui::PopStyleColor();
+        }
+        if (active_cnt == 0) {
+            ImGui::TextColored(pal.text_muted, "%s", en ? "No active cameras" : "Немає активних камер");
+        }
+
+        // Per-Camera Fine Trim & ROI Reference Zone Inspector
+        if (active_cnt > 0) {
+            ImGui::Spacing();
+            ImGui::Separator();
+            int insp = std::clamp(state.color_inspect_slot, 0, int(kMaxGridSlots) - 1);
+            if (!state.grid_tiles[size_t(insp)].assigned) {
+                for (int ti = 0; ti < int(kMaxGridSlots); ++ti) {
+                    if (state.grid_tiles[size_t(ti)].assigned) {
+                        insp = ti;
+                        state.color_inspect_slot = ti;
+                        break;
+                    }
+                }
+            }
+            const auto& igt = state.grid_tiles[size_t(insp)];
+            char preview_cam[96];
+            std::snprintf(preview_cam, sizeof(preview_cam), "%d. %s", insp + 1, igt.name.c_str());
+            ImGui::SetNextItemWidth(210.0f);
+            if (ImGui::BeginCombo(en ? "Inspect" : "Камера", preview_cam)) {
+                for (int ti = 0; ti < int(kMaxGridSlots); ++ti) {
+                    if (!state.grid_tiles[size_t(ti)].assigned) continue;
+                    char cl[96];
+                    std::snprintf(cl, sizeof(cl), "%d. %s", ti + 1, state.grid_tiles[size_t(ti)].name.c_str());
+                    if (ImGui::Selectable(cl, insp == ti)) {
+                        state.color_inspect_slot = ti;
+                        insp = ti;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            const auto& cgt = state.grid_tiles[size_t(insp)];
+            UiStreamColorTrim tr = state.slot_color_trims[size_t(insp)];
+            const bool hdmi_raw_only = ((cgt.phys_caps_mask & 0x80u) != 0u) && ((cgt.phys_caps_mask & 0x1Fu) == 0u);
+            if (hdmi_raw_only) {
+                ImGui::TextColored(ImVec4(0.56f, 0.78f, 0.99f, 1.0f),
+                                   en ? "HDMI / Raw Source (100%% GPU Match)  •  dE %.3f"
+                                      : "HDMI / Raw без фіз. WB/EV (100%% GPU)  •  dE %.3f",
+                                   cgt.delta_e_ok);
+            } else {
+                ImGui::TextColored(pal.text_secondary,
+                                   "ISP: EV %+.2f  •  %dK  •  dE %.3f -> %.3f",
+                                   float(cgt.applied_ev_x100) * 0.01f,
+                                   cgt.applied_wb_kelvin > 0 ? cgt.applied_wb_kelvin : 5500,
+                                   cgt.raw_delta_e_ok, cgt.delta_e_ok);
+            }
+
+            bool trim_dirty = false;
+            ImGui::SetNextItemWidth(205.0f);
+            if (ImGui::SliderFloat(en ? "Strength" : "Сила", &tr.strength, 0.0f, 1.0f, "%.2f")) trim_dirty = true;
+            ImGui::SetNextItemWidth(205.0f);
+            if (ImGui::SliderFloat("EV Trim", &tr.ev_trim, -1.2f, 1.2f, "%+.2f EV")) trim_dirty = true;
+            ImGui::SetNextItemWidth(205.0f);
+            if (ImGui::SliderFloat(en ? "Warmth" : "Темп.", &tr.temp_trim, -0.8f, 0.8f, "%+.2f")) trim_dirty = true;
+            ImGui::SetNextItemWidth(205.0f);
+            if (ImGui::SliderFloat(en ? "Tint" : "Відтінок", &tr.tint_trim, -0.8f, 0.8f, "%+.2f")) trim_dirty = true;
+            ImGui::SetNextItemWidth(205.0f);
+            if (ImGui::SliderFloat(en ? "Contrast" : "Контраст", &tr.contrast_trim, -0.30f, 0.30f, "%+.2f")) trim_dirty = true;
+            ImGui::SetNextItemWidth(205.0f);
+            if (ImGui::SliderFloat(en ? "Saturation" : "Насич.", &tr.saturation_trim, -0.35f, 0.35f, "%+.2f")) trim_dirty = true;
+
+            if (ImGui::Checkbox(en ? "GPU Only" : "Лише GPU", &tr.virtual_only)) trim_dirty = true;
+            ImGui::SameLine(0.0f, 12.0f);
+            const bool pgm_locked = (cgt.tally_state >= 2u);
+            if (pgm_locked) {
+                tr.preview_split = false;
+                ImGui::BeginDisabled(true);
+            }
+            if (ImGui::Checkbox(en ? "Before/After Split" : "До / Після", &tr.preview_split)) trim_dirty = true;
+            if (pgm_locked) {
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("%s", en ? "Blocked while camera is ON AIR (PGM)"
+                                               : "Заблоковано в прямому ефірі ON AIR (PGM)");
+                }
+            }
+
+            // ROI Reference Zone presets + interactive drag mode
+            ImGui::TextColored(pal.text_muted, "%s [%.0f%%..%.0f%%, %.0f%%..%.0f%%]",
+                               en ? "Reference ROI" : "Зона аналізу ROI",
+                               tr.roi_rect[0] * 100.0f, tr.roi_rect[2] * 100.0f,
+                               tr.roi_rect[1] * 100.0f, tr.roi_rect[3] * 100.0f);
+            if (ImGui::Button(en ? "Full Frame" : "Весь кадр", ImVec2(92.0f, 23.0f))) {
+                tr.roi_rect[0] = 0.0f; tr.roi_rect[1] = 0.0f; tr.roi_rect[2] = 1.0f; tr.roi_rect[3] = 1.0f;
+                state.roi_drag_mode = false;
+                trim_dirty = true;
+            }
+            ImGui::SameLine(0.0f, 5.0f);
+            if (ImGui::Button(en ? "Center 50%" : "Центр 50%", ImVec2(92.0f, 23.0f))) {
+                tr.roi_rect[0] = 0.25f; tr.roi_rect[1] = 0.25f; tr.roi_rect[2] = 0.75f; tr.roi_rect[3] = 0.75f;
+                trim_dirty = true;
+            }
+            ImGui::SameLine(0.0f, 5.0f);
+            if (state.roi_drag_mode) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(14, 165, 233, 210));
+            if (ImGui::Button(en ? "Drag ROI" : "Мишею ROI", ImVec2(105.0f, 23.0f))) {
+                state.roi_drag_mode = !state.roi_drag_mode;
+            }
+            if (state.roi_drag_mode) ImGui::PopStyleColor();
+
+            if (trim_dirty && cbs.on_update_slot_color_trim) {
+                cbs.on_update_slot_color_trim(insp, tr);
+            }
+
+            if (ImGui::Button(en ? "Reset This Camera" : "Скинути цю камеру", ImVec2(299.0f, 24.0f))) {
+                if (cbs.on_reset_slot_color_match) cbs.on_reset_slot_color_match(insp);
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 10.0f));
     if (ImGui::BeginPopup("##ullc_cam_ctrl_popup")) {
         ImGui::TextColored(pal.text_muted, "%s",
@@ -730,6 +946,18 @@ void render_grid_multiview(AppState& state,
             vcam_rect = ImVec4(vx, top_clear_y, vx + vw, top_clear_y + vh);
         }
 
+        // Compute top-left Master/Color-Match star pill rect so clicking [★] sets Master without triggering Solo!
+        const bool show_star_btn = tile.assigned && (tile.stream_id != 0u);
+        ImVec4 star_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        if (show_star_btn) {
+            const float top_clear_y = (row == 0 && s_grid_block_active)
+                                          ? std::max(c0.y + 8.0f, s_grid_block_rect.w + 6.0f)
+                                          : (c0.y + 8.0f);
+            const float sw = tile.is_color_master ? 84.0f : (tile.color_matched ? 64.0f : 26.0f);
+            const float sh = is_3x3 ? 22.0f : 24.0f;
+            star_rect = ImVec4(c0.x + 8.0f, top_clear_y, c0.x + 8.0f + sw, top_clear_y + sh);
+        }
+
         // Clickable tile hit area (instant jump to Solo on click!)
         char btn_id[32];
         std::snprintf(btn_id, sizeof(btn_id), "##grid_tile_%d", i);
@@ -743,7 +971,11 @@ void render_grid_multiview(AppState& state,
         const bool under_vcam = show_vcam_btn &&
                                 mp.x >= vcam_rect.x && mp.x <= vcam_rect.z &&
                                 mp.y >= vcam_rect.y && mp.y <= vcam_rect.w;
-        const bool blocked = under_bar || under_vcam || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+        const bool under_star = show_star_btn &&
+                                mp.x >= star_rect.x && mp.x <= star_rect.z &&
+                                mp.y >= star_rect.y && mp.y <= star_rect.w;
+        const bool blocked = state.roi_drag_mode || under_bar || under_vcam || under_star ||
+                             ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
         const bool clicked = clicked_raw && !blocked;
         const bool hovered = ImGui::IsItemHovered() && !blocked;
         if (tile.assigned && hovered) {
@@ -758,6 +990,46 @@ void render_grid_multiview(AppState& state,
                                         ImVec2(c1.x - 2.0f, c1.y - 2.0f),
                                         tex->width(), tex->height());
             dl->AddImage(tex->imgui_texture_id(), ImVec2(r.x, r.y), ImVec2(r.z, r.w));
+
+            // Interactive ROI reference rectangle overlay & drag-to-select on tile
+            auto& tr = state.slot_color_trims[size_t(i)];
+            const bool custom_roi = (tr.roi_rect[0] > 0.01f || tr.roi_rect[1] > 0.01f ||
+                                     tr.roi_rect[2] < 0.99f || tr.roi_rect[3] < 0.99f);
+            if (state.roi_drag_mode || (custom_roi && state.color_inspect_slot == i)) {
+                const float rw = std::max(1.0f, r.z - r.x);
+                const float rh = std::max(1.0f, r.w - r.y);
+                if (state.roi_drag_mode && !under_bar && !under_vcam && !under_star &&
+                    !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+                    mp.x >= r.x && mp.x <= r.z && mp.y >= r.y && mp.y <= r.w) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        state.roi_dragging = true;
+                        state.roi_drag_slot = i;
+                        state.color_inspect_slot = i;
+                        state.roi_drag_x0 = std::clamp((mp.x - r.x) / rw, 0.0f, 1.0f);
+                        state.roi_drag_y0 = std::clamp((mp.y - r.y) / rh, 0.0f, 1.0f);
+                    }
+                }
+                if (state.roi_dragging && state.roi_drag_slot == i) {
+                    const float nx1 = std::clamp((mp.x - r.x) / rw, 0.0f, 1.0f);
+                    const float ny1 = std::clamp((mp.y - r.y) / rh, 0.0f, 1.0f);
+                    tr.roi_rect[0] = std::min(state.roi_drag_x0, nx1);
+                    tr.roi_rect[1] = std::min(state.roi_drag_y0, ny1);
+                    tr.roi_rect[2] = std::max(tr.roi_rect[0] + 0.05f, std::max(state.roi_drag_x0, nx1));
+                    tr.roi_rect[3] = std::max(tr.roi_rect[1] + 0.05f, std::max(state.roi_drag_y0, ny1));
+                    tr.roi_rect[2] = std::min(1.0f, tr.roi_rect[2]);
+                    tr.roi_rect[3] = std::min(1.0f, tr.roi_rect[3]);
+                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                        state.roi_dragging = false;
+                        state.roi_drag_mode = false;
+                        if (cbs.on_update_slot_color_trim) cbs.on_update_slot_color_trim(i, tr);
+                    }
+                }
+                const ImVec2 rp0(r.x + tr.roi_rect[0] * rw, r.y + tr.roi_rect[1] * rh);
+                const ImVec2 rp1(r.x + tr.roi_rect[2] * rw, r.y + tr.roi_rect[3] * rh);
+                dl->AddRect(rp0, rp1, IM_COL32(56, 189, 248, 235), 4.0f, 0, 1.8f);
+                dl->AddRectFilled(rp0, rp1, IM_COL32(56, 189, 248, 28), 4.0f);
+            }
         } else if (tile.assigned) {
             if (fonts.small) ImGui::PushFont(fonts.small);
             char wait_txt[96];
@@ -805,6 +1077,51 @@ void render_grid_multiview(AppState& state,
         }
         dl->AddRect(ImVec2(c0.x + 1.0f, c0.y + 1.0f), ImVec2(c1.x - 1.0f, c1.y - 1.0f),
                     border_col, round, 0, border_thick);
+
+        // Per-tile [★ Master / Auto ΔE] pill in top-left corner
+        if (show_star_btn && (tile.is_color_master || tile.color_matched || hovered || under_star)) {
+            if (fonts.small) ImGui::PushFont(fonts.small);
+            char sbtn_id[32];
+            std::snprintf(sbtn_id, sizeof(sbtn_id), "##tile_star_%d", i);
+            const ImVec2 sa(star_rect.x, star_rect.y);
+            const ImVec2 sb(star_rect.z, star_rect.w);
+            ImGui::SetCursorScreenPos(sa);
+            if (ImGui::InvisibleButton(sbtn_id, ImVec2(sb.x - sa.x, sb.y - sa.y))) {
+                state.color_inspect_slot = i;
+                if (cbs.on_set_color_master) cbs.on_set_color_master(tile.stream_id);
+            }
+            const bool shov = ImGui::IsItemHovered();
+            if (shov) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", state.lang == UiLang::En
+                                            ? "Set as Master Reference Camera (★)"
+                                            : "Обрати еталонною камерою (★ Master)");
+            }
+            char slbl[40];
+            ImU32 sbg = IM_COL32(15, 18, 24, 195);
+            ImU32 sbr = IM_COL32(255, 255, 255, 48);
+            ImU32 sfg = IM_COL32(226, 232, 240, 235);
+            if (tile.is_color_master) {
+                std::snprintf(slbl, sizeof(slbl), "%s", state.lang == UiLang::En ? "★ MASTER" : "★ ЕТАЛОН");
+                sbg = IM_COL32(180, 83, 9, 215);
+                sbr = IM_COL32(251, 191, 36, 245);
+                sfg = IM_COL32(254, 243, 199, 255);
+            } else if (tile.color_matched) {
+                std::snprintf(slbl, sizeof(slbl), "dE %.2f", tile.delta_e_ok);
+                sbg = IM_COL32(6, 95, 70, 205);
+                sbr = IM_COL32(52, 211, 153, 230);
+                sfg = IM_COL32(209, 250, 229, 255);
+            } else {
+                std::snprintf(slbl, sizeof(slbl), "★");
+            }
+            const ImVec2 stsz = ImGui::CalcTextSize(slbl);
+            dl->AddRectFilled(sa, sb, sbg, 7.0f);
+            dl->AddRect(sa, sb, sbr, 7.0f);
+            dl->AddText(ImVec2(sa.x + ((sb.x - sa.x) - stsz.x) * 0.5f,
+                               sa.y + ((sb.y - sa.y) - stsz.y) * 0.5f),
+                        sfg, slbl);
+            if (fonts.small) ImGui::PopFont();
+        }
 
         // Per-tile [VCAM] button in top-right corner
         if (show_vcam_btn) {
@@ -1190,6 +1507,44 @@ void render_monitor_view(AppState& state, const VideoTexture& video_tex,
                                     video_tex.width(), video_tex.height());
         dl->AddImage(video_tex.imgui_texture_id(),
                      ImVec2(r.x, r.y), ImVec2(r.z, r.w));
+
+        // Interactive ROI reference rectangle overlay & drag-to-select in Solo view
+        const int solo_si = std::clamp(state.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+        auto& solo_tr = state.slot_color_trims[size_t(solo_si)];
+        const bool solo_custom_roi = (solo_tr.roi_rect[0] > 0.01f || solo_tr.roi_rect[1] > 0.01f ||
+                                      solo_tr.roi_rect[2] < 0.99f || solo_tr.roi_rect[3] < 0.99f);
+        if (state.roi_drag_mode || (solo_custom_roi && any_popup_open)) {
+            const float rw = std::max(1.0f, r.z - r.x);
+            const float rh = std::max(1.0f, r.w - r.y);
+            if (state.roi_drag_mode && !topbar_hovered && !any_popup_open &&
+                mouse.x >= r.x && mouse.x <= r.z && mouse.y >= r.y && mouse.y <= r.w) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    state.roi_dragging = true;
+                    state.roi_drag_slot = solo_si;
+                    state.color_inspect_slot = solo_si;
+                    state.roi_drag_x0 = std::clamp((mouse.x - r.x) / rw, 0.0f, 1.0f);
+                    state.roi_drag_y0 = std::clamp((mouse.y - r.y) / rh, 0.0f, 1.0f);
+                }
+            }
+            if (state.roi_dragging && state.roi_drag_slot == solo_si) {
+                const float nx1 = std::clamp((mouse.x - r.x) / rw, 0.0f, 1.0f);
+                const float ny1 = std::clamp((mouse.y - r.y) / rh, 0.0f, 1.0f);
+                solo_tr.roi_rect[0] = std::min(state.roi_drag_x0, nx1);
+                solo_tr.roi_rect[1] = std::min(state.roi_drag_y0, ny1);
+                solo_tr.roi_rect[2] = std::min(1.0f, std::max(solo_tr.roi_rect[0] + 0.05f, std::max(state.roi_drag_x0, nx1)));
+                solo_tr.roi_rect[3] = std::min(1.0f, std::max(solo_tr.roi_rect[1] + 0.05f, std::max(state.roi_drag_y0, ny1)));
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    state.roi_dragging = false;
+                    state.roi_drag_mode = false;
+                    if (cbs.on_update_slot_color_trim) cbs.on_update_slot_color_trim(solo_si, solo_tr);
+                }
+            }
+            const ImVec2 rp0(r.x + solo_tr.roi_rect[0] * rw, r.y + solo_tr.roi_rect[1] * rh);
+            const ImVec2 rp1(r.x + solo_tr.roi_rect[2] * rw, r.y + solo_tr.roi_rect[3] * rh);
+            dl->AddRect(rp0, rp1, IM_COL32(56, 189, 248, 235), 5.0f, 0, 2.0f);
+            dl->AddRectFilled(rp0, rp1, IM_COL32(56, 189, 248, 26), 5.0f);
+        }
 
         if (state.telemetry.state == LVM_STATE_SIGNAL_LOST) {
             dl->AddRectFilled(vp0, vp1, IM_COL32(12, 12, 14, 150), vp_round);

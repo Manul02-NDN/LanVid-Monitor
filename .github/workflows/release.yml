@@ -36,6 +36,10 @@ jobs:
         with:
           repository: Manul02-NDN/lanvid
           path: _deps/lanvid
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/ullc-codec
+          path: _deps/ullc-codec
       - run: brew install cmake ninja sdl3
       - name: Build LanVidSDK & LanVid Monitor
         run: |
@@ -46,7 +50,8 @@ jobs:
           cmake --install _deps/lanvid/build
 
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk" \
+            -DULLC_CODEC_DIR="$PWD/_deps/ullc-codec"
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
       - name: Bundle LanVid Monitor.app, DMG & ZIP
@@ -115,6 +120,10 @@ jobs:
         with:
           repository: Manul02-NDN/lanvid
           path: _deps/lanvid
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/ullc-codec
+          path: _deps/ullc-codec
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -128,7 +137,9 @@ jobs:
           cmake --install _deps/lanvid/build
 
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+            -DLVM_BUILD_UI=ON -DLVM_ENABLE_ULLC=ON \
+            -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk" \
+            -DULLC_CODEC_DIR="$PWD/_deps/ullc-codec"
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
       - name: Package Windows ZIP & Inno Setup Installer (.exe)
@@ -189,6 +200,10 @@ jobs:
         with:
           repository: Manul02-NDN/lanvid
           path: _deps/lanvid
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/ullc-codec
+          path: _deps/ullc-codec
       - run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config \
@@ -206,7 +221,8 @@ jobs:
           cmake --install _deps/lanvid/build
 
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk"
+            -DLVM_BUILD_UI=ON -DLANVID_SDK_DIR="$PWD/_deps/lanvid-sdk" \
+            -DULLC_CODEC_DIR="$PWD/_deps/ullc-codec"
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
 

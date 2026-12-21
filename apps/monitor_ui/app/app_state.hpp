@@ -148,6 +148,29 @@ struct GridTileState {
     bool vcam_enabled = false;
     uint32_t vcam_readers = 0;    // >0 when OBS / Zoom / Teams / Chrome is actively capturing
     std::string vcam_device_name;
+
+    // Studio Auto Camera Match live per-tile telemetry
+    bool is_color_master = false;
+    bool color_matched = false;
+    float delta_e_ok = 0.0f;
+    float raw_delta_e_ok = 0.0f;
+    int applied_ev_x100 = 0;
+    int applied_wb_kelvin = 0;
+    uint8_t phys_caps_mask = 0;
+    uint8_t phys_limit_flags = 0;
+};
+
+struct UiStreamColorTrim {
+    float roi_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    float strength = 1.0f;
+    float ev_trim = 0.0f;
+    float temp_trim = 0.0f;
+    float tint_trim = 0.0f;
+    float contrast_trim = 0.0f;
+    float saturation_trim = 0.0f;
+    bool virtual_only = false;
+    bool preview_split = false;
+    bool bypass = false;
 };
 
 struct RemoteCameraCtrlAction {
@@ -207,6 +230,22 @@ struct AppState {
     bool diag_igpu_with_dgpu = false;
     bool diag_qwave_stopped = false;
     uint64_t ullc_cam_tx_frames = 0;
+
+    // Studio Auto Camera Match UI state (synchronized across SHM with OBS Studio)
+    int color_match_mode = 0;            // 0=Off, 1=OneShotLock, 2=ContinuousLive, 3=NeutralAuto
+    uint16_t color_master_stream_id = 0;
+    bool color_allow_physical = true;
+    bool color_lock_oneshot = true;
+    uint8_t color_oneshot_stage = 0;     // 0=Idle, 1=SettlingPhysical, 2=Locked
+    bool color_ref_hold = false;
+    bool color_is_leader = false;
+    int color_inspect_slot = 0;
+    bool roi_drag_mode = false;
+    bool roi_dragging = false;
+    int roi_drag_slot = -1;
+    float roi_drag_x0 = 0.0f;
+    float roi_drag_y0 = 0.0f;
+    std::array<UiStreamColorTrim, kMaxGridSlots> slot_color_trims{};
 
     // Live cached snapshots refreshed at 4..10 Hz
     LvmRuntimeInfo runtime_info{};

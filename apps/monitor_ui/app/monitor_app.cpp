@@ -98,7 +98,7 @@ std::string default_snapshot_path() {
     return (dir / fname).string();
 }
 
-#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+#if defined(_WIN32)
 uint64_t qpc_now_ns() noexcept {
     LARGE_INTEGER qpc{}, freq{};
     QueryPerformanceFrequency(&freq);
@@ -108,6 +108,16 @@ uint64_t qpc_now_ns() noexcept {
                : 0ull;
 }
 #endif
+
+uint64_t monotonic_now_ns() noexcept {
+#if defined(_WIN32)
+    return qpc_now_ns();
+#else
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
 
 const char* view_mode_to_pref_str(MonitorViewMode m) noexcept {
     switch (m) {
@@ -164,6 +174,9 @@ void MonitorApp::save_ui_prefs() const {
     out << "solo_tile_index=" << state_.solo_tile_index << "\n";
     out << "ullc_target_fps=" << state_.ullc_target_fps << "\n";
     out << "ullc_target_kbps=" << state_.ullc_target_kbps << "\n";
+    out << "color_match_mode=" << state_.color_match_mode << "\n";
+    out << "color_master_sid=" << state_.color_master_stream_id << "\n";
+    out << "color_allow_phys=" << (state_.color_allow_physical ? 1 : 0) << "\n";
     if (!state_.selected_ullc_uuid.empty()) {
         out << "selected_ullc_uuid=" << state_.selected_ullc_uuid << "\n";
     }
@@ -205,6 +218,12 @@ void MonitorApp::load_ui_prefs() {
         } else if (k == "ullc_target_kbps") {
             const int kb = std::atoi(v.c_str());
             state_.ullc_target_kbps = (kb >= 3000 && kb <= 80000) ? kb : 0;
+        } else if (k == "color_match_mode") {
+            state_.color_match_mode = std::clamp(std::atoi(v.c_str()), 0, 3);
+        } else if (k == "color_master_sid") {
+            state_.color_master_stream_id = static_cast<uint16_t>(std::clamp(std::atoi(v.c_str()), 0, 65535));
+        } else if (k == "color_allow_phys") {
+            state_.color_allow_physical = (v != "0");
         } else if (k.rfind("vcam_enabled_", 0) == 0) {
             const int idx = std::atoi(k.c_str() + std::strlen("vcam_enabled_"));
             if (idx >= 0 && size_t(idx) < kMaxGridSlots) {
@@ -593,6 +612,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
         // 1. Flush any pending LVSP_ULLC_STOP & remote camera control requests
         std::vector<PendingStopReq> stops;
         std::vector<PendingCamCtrlReq> cam_ctrls;
+        std::vector<PendingColorCtrlReq> color_ctrls;
         uint16_t cur_sid = 0;
         uint16_t cur_port = 0;
         bool cur_primary = false;
@@ -608,6 +628,7 @@ void MonitorApp::run_lvsp_discovery_worker() {
             std::lock_guard<std::mutex> lk(ullc_coord_mu_);
             stops.swap(pending_stops_);
             cam_ctrls.swap(pending_cam_ctrls_);
+            color_ctrls.swap(pending_color_ctrls_);
             cur_sid = coord_stream_id_;
             cur_port = coord_bound_port_;
             cur_primary = coord_is_primary_;
@@ -690,6 +711,70 @@ void MonitorApp::run_lvsp_discovery_worker() {
                 }
                 if (!sent_over_open_lvsp) {
                     (void)lv_ullc_pc_client_send_camera_ctrl_direct(cc.ip.c_str(), cport, &wcmd, 250);
+                }
+            }
+        }
+        for (const auto& colc : color_ctrls) {
+            if (colc.ip.empty() || colc.stream_id == 0u) continue;
+            const uint16_t cport = colc.lvsp_port ? colc.lvsp_port : 5029u;
+            if (colc.query_only) {
+                LV_UllcPhysColorTelemetry qst{};
+                if (lv_ullc_pc_client_query_phys_color_direct(colc.ip.c_str(), cport, &qst, 220) == 0) {
+#if defined(LVM_HAS_COLOR_MATCH)
+                    if (color_match_reg_.is_open()) {
+                        ullc::UllcStreamPhysFeedback pfb{};
+                        pfb.phys_caps_mask    = qst.phys_caps_mask;
+                        pfb.limit_flags       = qst.limit_flags;
+                        pfb.antibanding_50hz  = qst.antibanding_50hz;
+                        pfb.studio_match_role = qst.studio_match_role;
+                        pfb.applied_ev_x100   = qst.applied_ev_x100;
+                        pfb.applied_wb_kelvin = qst.applied_wb_kelvin;
+                        pfb.applied_wb_tint   = qst.applied_wb_tint;
+                        pfb.min_ev_x100       = qst.min_ev_x100;
+                        pfb.max_ev_x100       = qst.max_ev_x100;
+                        pfb.applied_ctrl_seq  = qst.applied_ctrl_seq;
+                        pfb.updated_ns        = monotonic_now_ns();
+                        color_match_reg_.publish_phys_feedback(colc.stream_id, pfb);
+                    }
+#endif
+                }
+                continue;
+            }
+
+            bool sent_over_open_lvsp = false;
+            if (lvsp_client && client_ip == colc.ip && client_sid == colc.stream_id) {
+                sent_over_open_lvsp = (lv_ullc_pc_client_send_color_ctrl(lvsp_client, &colc.cmd) == 0);
+            }
+            if (!sent_over_open_lvsp) {
+                for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+                    if (grid_lvsp[qi] && grid_client_ip[qi] == colc.ip && grid_client_sid[qi] == colc.stream_id) {
+                        if (lv_ullc_pc_client_send_color_ctrl(grid_lvsp[qi], &colc.cmd) == 0) {
+                            sent_over_open_lvsp = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!sent_over_open_lvsp) {
+                LV_UllcPhysColorTelemetry ack_st{};
+                if (lv_ullc_pc_client_send_color_ctrl_direct(colc.ip.c_str(), cport, &colc.cmd, &ack_st, 240) == 0) {
+#if defined(LVM_HAS_COLOR_MATCH)
+                    if (color_match_reg_.is_open()) {
+                        ullc::UllcStreamPhysFeedback pfb{};
+                        pfb.phys_caps_mask    = ack_st.phys_caps_mask;
+                        pfb.limit_flags       = ack_st.limit_flags;
+                        pfb.antibanding_50hz  = ack_st.antibanding_50hz;
+                        pfb.studio_match_role = ack_st.studio_match_role;
+                        pfb.applied_ev_x100   = ack_st.applied_ev_x100;
+                        pfb.applied_wb_kelvin = ack_st.applied_wb_kelvin;
+                        pfb.applied_wb_tint   = ack_st.applied_wb_tint;
+                        pfb.min_ev_x100       = ack_st.min_ev_x100;
+                        pfb.max_ev_x100       = ack_st.max_ev_x100;
+                        pfb.applied_ctrl_seq  = ack_st.applied_ctrl_seq;
+                        pfb.updated_ns        = monotonic_now_ns();
+                        color_match_reg_.publish_phys_feedback(colc.stream_id, pfb);
+                    }
+#endif
                 }
             }
         }
@@ -848,6 +933,28 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         break;
                     }
                 }
+                if (lvsp_client) {
+                    LV_UllcPhysColorTelemetry cst{};
+                    while (lv_ullc_pc_client_poll_phys_color_state(lvsp_client, &cst) == 1) {
+#if defined(LVM_HAS_COLOR_MATCH)
+                        if (color_match_reg_.is_open() && client_sid != 0u) {
+                            ullc::UllcStreamPhysFeedback pfb{};
+                            pfb.phys_caps_mask    = cst.phys_caps_mask;
+                            pfb.limit_flags       = cst.limit_flags;
+                            pfb.antibanding_50hz  = cst.antibanding_50hz;
+                            pfb.studio_match_role = cst.studio_match_role;
+                            pfb.applied_ev_x100   = cst.applied_ev_x100;
+                            pfb.applied_wb_kelvin = cst.applied_wb_kelvin;
+                            pfb.applied_wb_tint   = cst.applied_wb_tint;
+                            pfb.min_ev_x100       = cst.min_ev_x100;
+                            pfb.max_ev_x100       = cst.max_ev_x100;
+                            pfb.applied_ctrl_seq  = cst.applied_ctrl_seq;
+                            pfb.updated_ns        = monotonic_now_ns();
+                            color_match_reg_.publish_phys_feedback(client_sid, pfb);
+                        }
+#endif
+                    }
+                }
             }
         }
 
@@ -999,6 +1106,28 @@ void MonitorApp::run_lvsp_discovery_worker() {
                         break;
                     }
                 }
+                if (qcli) {
+                    LV_UllcPhysColorTelemetry cst{};
+                    while (lv_ullc_pc_client_poll_phys_color_state(qcli, &cst) == 1) {
+#if defined(LVM_HAS_COLOR_MATCH)
+                        if (color_match_reg_.is_open() && gc.stream_id != 0u) {
+                            ullc::UllcStreamPhysFeedback pfb{};
+                            pfb.phys_caps_mask    = cst.phys_caps_mask;
+                            pfb.limit_flags       = cst.limit_flags;
+                            pfb.antibanding_50hz  = cst.antibanding_50hz;
+                            pfb.studio_match_role = cst.studio_match_role;
+                            pfb.applied_ev_x100   = cst.applied_ev_x100;
+                            pfb.applied_wb_kelvin = cst.applied_wb_kelvin;
+                            pfb.applied_wb_tint   = cst.applied_wb_tint;
+                            pfb.min_ev_x100       = cst.min_ev_x100;
+                            pfb.max_ev_x100       = cst.max_ev_x100;
+                            pfb.applied_ctrl_seq  = cst.applied_ctrl_seq;
+                            pfb.updated_ns        = monotonic_now_ns();
+                            color_match_reg_.publish_phys_feedback(gc.stream_id, pfb);
+                        }
+#endif
+                    }
+                }
             }
         }
 
@@ -1055,6 +1184,9 @@ void MonitorApp::sync_lvsp_grid_slots() {
             sl.name           = format_source_display_name(*match);
             sl.ip             = match->sender_ip;
             sl.codec          = match->codec[0] ? match->codec : "LVSP";
+            if (sl.stream_id == 0u && !sl.key.empty()) {
+                sl.stream_id = lv_ullc_stream_id_from_uuid(sl.key.c_str());
+            }
         }
     }
 
@@ -1118,6 +1250,7 @@ void MonitorApp::sync_lvsp_grid_slots() {
             sl.name           = format_source_display_name(*s);
             sl.ip             = s->sender_ip;
             sl.codec          = s->codec[0] ? s->codec : "LVSP";
+            sl.stream_id      = lv_ullc_stream_id_from_uuid(skey.c_str());
             grid_tex_[size_t(chosen)].clear();
             if (state_.pinned_slot_keys[size_t(chosen)].empty()) {
                 state_.pinned_slot_keys[size_t(chosen)] = skey;
@@ -1476,6 +1609,337 @@ void MonitorApp::send_ullc_camera_ctrl(const RemoteCameraCtrlAction& act, uint64
 #endif
 }
 
+void MonitorApp::set_color_match_mode(int mode, uint64_t now_ms) {
+    state_.color_match_mode = std::clamp(mode, 0, 3);
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (color_match_reg_.is_open()) {
+        if ((state_.color_match_mode == 1 || state_.color_match_mode == 2) && state_.color_master_stream_id == 0u) {
+            for (const auto& gt : state_.grid_tiles) {
+                if (gt.assigned && gt.stream_id != 0u) {
+                    state_.color_master_stream_id = gt.stream_id;
+                    color_match_reg_.set_master_stream_id(gt.stream_id);
+                    break;
+                }
+            }
+        }
+        color_match_reg_.set_mode(static_cast<ullc::AutoMatchMode>(state_.color_match_mode));
+        if (state_.color_match_mode == 1) {
+            color_match_reg_.trigger_one_shot();
+        }
+    }
+#endif
+    save_ui_prefs();
+    const char* m_uk[4] = {"Автоколір вимкнено", "Зведення 1 раз (Match & Lock)...", "Безперервне автозведення активне", "Авто-нормалізація активна"};
+    const char* m_en[4] = {"Auto Color Match Off", "One-Shot Match & Lock...", "Continuous Auto Match Active", "Neutral Auto-Match Active"};
+    state_.show_toast(state_.lang == UiLang::En ? m_en[state_.color_match_mode] : m_uk[state_.color_match_mode], now_ms);
+}
+
+void MonitorApp::set_color_master_stream(uint16_t stream_id, uint64_t now_ms) {
+    state_.color_master_stream_id = stream_id;
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (color_match_reg_.is_open()) {
+        color_match_reg_.set_master_stream_id(stream_id);
+    }
+#endif
+    save_ui_prefs();
+    std::string cname;
+    for (const auto& gt : state_.grid_tiles) {
+        if (gt.assigned && gt.stream_id == stream_id) {
+            cname = gt.name;
+            break;
+        }
+    }
+    if (!cname.empty()) {
+        const std::string msg = (state_.lang == UiLang::En ? "Master Reference: ★ " : "Еталонна камера: ★ ") + cname;
+        state_.show_toast(msg, now_ms);
+    }
+}
+
+void MonitorApp::set_color_allow_physical(bool allow, uint64_t now_ms) {
+    state_.color_allow_physical = allow;
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (color_match_reg_.is_open()) {
+        color_match_reg_.set_allow_physical_ctrl(allow);
+    }
+#endif
+    save_ui_prefs();
+    (void)now_ms;
+}
+
+void MonitorApp::trigger_color_oneshot(uint64_t now_ms) {
+    state_.color_match_mode = 1;
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (color_match_reg_.is_open()) {
+        if (state_.color_master_stream_id == 0u) {
+            for (const auto& gt : state_.grid_tiles) {
+                if (gt.assigned && gt.stream_id != 0u) {
+                    state_.color_master_stream_id = gt.stream_id;
+                    color_match_reg_.set_master_stream_id(gt.stream_id);
+                    break;
+                }
+            }
+        }
+        color_match_reg_.trigger_one_shot();
+    }
+#endif
+    save_ui_prefs();
+    state_.show_toast(state_.lang == UiLang::En ? "Matching all cameras to Master..."
+                                                : "Зведення всіх камер під еталон...",
+                      now_ms);
+}
+
+void MonitorApp::reset_all_color_match(uint64_t now_ms) {
+    state_.color_match_mode = 0;
+    state_.roi_drag_mode = false;
+    for (auto& tr : state_.slot_color_trims) tr = UiStreamColorTrim{};
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (color_match_reg_.is_open()) {
+        color_match_reg_.trigger_reset_all();
+    }
+#endif
+    save_ui_prefs();
+    state_.show_toast(state_.lang == UiLang::En ? "All camera color adjustments reset"
+                                                : "Усі корекції кольору скинуто в Авто",
+                      now_ms);
+}
+
+void MonitorApp::update_slot_color_trim(int slot_idx, const UiStreamColorTrim& trim, uint64_t now_ms) {
+    if (slot_idx < 0 || size_t(slot_idx) >= kMaxGridSlots) return;
+    const size_t si = size_t(slot_idx);
+    UiStreamColorTrim clean = trim;
+    if (state_.grid_tiles[si].tally_state >= 2u) {
+        clean.preview_split = false; // Requirement 2: block Split-Screen on PGM (ON AIR)!
+    }
+    state_.slot_color_trims[si] = clean;
+#if defined(LVM_HAS_COLOR_MATCH)
+    const uint16_t sid = grid_slots_[si].stream_id ? grid_slots_[si].stream_id : state_.grid_tiles[si].stream_id;
+    if (color_match_reg_.is_open() && sid != 0u) {
+        ullc::UllcStreamUserTrim ut{};
+        for (int k = 0; k < 4; ++k) ut.roi_rect[k] = clean.roi_rect[k];
+        ut.strength        = clean.strength;
+        ut.ev_trim         = clean.ev_trim;
+        ut.temp_trim       = clean.temp_trim;
+        ut.tint_trim       = clean.tint_trim;
+        ut.contrast_trim   = clean.contrast_trim;
+        ut.saturation_trim = clean.saturation_trim;
+        ut.virtual_only    = clean.virtual_only ? 1u : 0u;
+        ut.preview_split   = clean.preview_split ? 1u : 0u;
+        ut.bypass          = clean.bypass ? 1u : 0u;
+        color_match_reg_.write_user_trim(sid, ut);
+    }
+#endif
+    (void)now_ms;
+}
+
+void MonitorApp::reset_slot_color_match(int slot_idx, uint64_t now_ms) {
+    if (slot_idx < 0 || size_t(slot_idx) >= kMaxGridSlots) return;
+    const size_t si = size_t(slot_idx);
+    state_.slot_color_trims[si] = UiStreamColorTrim{};
+#if defined(LVM_HAS_COLOR_MATCH)
+    const uint16_t sid = grid_slots_[si].stream_id ? grid_slots_[si].stream_id : state_.grid_tiles[si].stream_id;
+    if (color_match_reg_.is_open() && sid != 0u) {
+        color_match_reg_.trigger_reset_camera(sid);
+    }
+#endif
+    state_.show_toast(state_.lang == UiLang::En ? "Camera color reset to Auto"
+                                                : "Колір камери скинуто в Авто",
+                      now_ms);
+}
+
+void MonitorApp::apply_lvsp_color_match_cpu(uint16_t stream_id, bool is_pgm, size_t slot_idx, LvmFrameView& fv) {
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (!color_match_reg_.is_open() || stream_id == 0u || !fv.data || fv.width < 8 || fv.height < 8) return;
+    const bool is_rgba = (fv.pixel_format == LVM_PIXEL_RGBA8888);
+    const uint32_t stride = (fv.stride > 0) ? uint32_t(fv.stride) : uint32_t(fv.width * 4);
+    const size_t si = std::min(slot_idx, kMaxGridSlots - 1u);
+
+    // 1) Pre-Grade statistics at ~10 Hz (strictly BEFORE apply_studio_color_grade_bgra!)
+    if ((lvsp_color_frame_ctr_[si]++ % 6ull) == 0ull) {
+        const auto tr = color_match_reg_.read_user_trim(stream_id);
+        const auto st = ullc::extract_frame_color_stats_bgra(
+            fv.data, uint32_t(fv.width), uint32_t(fv.height), stride,
+            tr.roi_rect, fv.frame_seq, monotonic_now_ns(), is_rgba);
+        if (st.valid_samples > 0u) {
+            color_match_reg_.publish_frame_stats(stream_id, st);
+        }
+    }
+
+    // 2) Post-stats Virtual Studio Grading (hard-blocking Split-Screen on PGM!)
+    const auto gp = color_match_reg_.read_grade_params(stream_id, is_pgm);
+    if (gp.enabled == 0u || gp.strength <= 0.0005f) return;
+
+    const size_t row_bytes = size_t(fv.width) * 4u;
+    const size_t total_bytes = row_bytes * size_t(fv.height);
+    if (lvsp_grade_scratch_.size() < total_bytes) {
+        lvsp_grade_scratch_.resize(total_bytes);
+    }
+    for (int y = 0; y < fv.height; ++y) {
+        std::memcpy(lvsp_grade_scratch_.data() + size_t(y) * row_bytes,
+                    fv.data + size_t(y) * size_t(stride),
+                    row_bytes);
+    }
+    ullc::apply_studio_color_grade_bgra(
+        lvsp_grade_scratch_.data(), uint32_t(fv.width), uint32_t(fv.height),
+        uint32_t(row_bytes), gp, is_pgm, is_rgba);
+    fv.data   = lvsp_grade_scratch_.data();
+    fv.stride = int32_t(row_bytes);
+#else
+    (void)stream_id;
+    (void)is_pgm;
+    (void)slot_idx;
+    (void)fv;
+#endif
+}
+
+void MonitorApp::tick_color_match_coordinator(uint64_t now_ms) {
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (!color_match_reg_.is_open()) return;
+    if (now_ms < last_color_solver_ms_ + 100ull && last_color_solver_ms_ != 0ull) return;
+    last_color_solver_ms_ = now_ms;
+
+    const uint64_t now_ns = monotonic_now_ns();
+
+    // Register active stream endpoints & PGM tally state into SHM
+    uint16_t first_active_sid = 0u;
+    bool master_found_online  = false;
+    const uint16_t cur_master = color_match_reg_.master_stream_id();
+    for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+        const auto& slot = grid_slots_[qi];
+        auto& gt         = state_.grid_tiles[qi];
+        if (!gt.assigned || gt.stream_id == 0u) continue;
+        if (first_active_sid == 0u) first_active_sid = gt.stream_id;
+        if (gt.stream_id == cur_master) master_found_online = true;
+
+        color_match_reg_.register_stream_endpoint(
+            gt.stream_id,
+            slot.ip.empty() ? nullptr : slot.ip.c_str(),
+            slot.lvsp_port ? slot.lvsp_port : 5029u,
+            gt.name.c_str());
+        color_match_reg_.update_stream_on_air_pgm(gt.stream_id, gt.tally_state >= 2u);
+
+        if (!gt.is_ullc) {
+            // Classic LVSP v1 push stream without ULLC control server -> pure 100% virtual GPU/CPU grade
+            ullc::UllcStreamPhysFeedback pfb{};
+            if (!color_match_reg_.read_phys_feedback(gt.stream_id, pfb) || pfb.phys_caps_mask == 0u) {
+                pfb.phys_caps_mask = ullc::kPhysCapReported;
+                pfb.updated_ns     = now_ns;
+                color_match_reg_.publish_phys_feedback(gt.stream_id, pfb);
+            }
+        }
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+        else if (!slot.ip.empty()) {
+            // If physical capabilities haven't been reported yet (e.g. Secondary reader), probe once every 2.5 s
+            ullc::UllcStreamPhysFeedback pfb{};
+            const bool have_caps = color_match_reg_.read_phys_feedback(gt.stream_id, pfb) && (pfb.phys_caps_mask != 0u);
+            if (!have_caps && now_ms >= last_phys_query_ms_[qi] + 2500ull) {
+                last_phys_query_ms_[qi] = now_ms;
+                PendingColorCtrlReq qreq{};
+                qreq.ip         = slot.ip;
+                qreq.lvsp_port  = slot.lvsp_port ? slot.lvsp_port : 5029u;
+                qreq.stream_id  = gt.stream_id;
+                qreq.query_only = true;
+                std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+                pending_color_ctrls_.push_back(std::move(qreq));
+            }
+        }
+#endif
+    }
+
+    const auto shm_mode = color_match_reg_.mode();
+    if ((shm_mode == ullc::AutoMatchMode::OneShotLock || shm_mode == ullc::AutoMatchMode::ContinuousLive) &&
+        cur_master == 0u && first_active_sid != 0u) {
+        color_match_reg_.set_master_stream_id(first_active_sid);
+    }
+    (void)master_found_online;
+
+    // Single-leader solver tick (automatically yields if OBS Studio currently holds live leadership!)
+    state_.color_is_leader = color_solver_.step_if_leader(color_match_reg_, now_ns);
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    if (state_.color_is_leader) {
+        if (auto* tbl = color_match_reg_.raw()) {
+            for (size_t i = 0; i < ullc::UllcColorMatchTableLayout::kMaxStreams; ++i) {
+                const uint16_t sid = static_cast<uint16_t>(tbl->entries[i].stream_id.load(std::memory_order_acquire));
+                if (sid == 0u) continue;
+                ullc::UllcPendingPhysColorCmd pcmd{};
+                if (!color_match_reg_.try_pop_pending_phys_cmd(sid, pcmd)) continue;
+
+                char ep_ip[48]{};
+                uint16_t ep_port = 5029u;
+                if (!color_match_reg_.read_stream_endpoint(sid, ep_ip, sizeof(ep_ip), ep_port) || ep_ip[0] == '\0') {
+                    continue;
+                }
+                PendingColorCtrlReq creq{};
+                creq.ip        = ep_ip;
+                creq.lvsp_port = ep_port ? ep_port : 5029u;
+                creq.stream_id = sid;
+                lv_ullc_camera_color_ctrl_init(&creq.cmd);
+                creq.cmd.stream_id             = sid;
+                creq.cmd.studio_match_role     = pcmd.studio_match_role;
+                creq.cmd.ae_lock               = pcmd.ae_lock;
+                creq.cmd.wb_mode               = pcmd.wb_mode;
+                creq.cmd.flags                 = pcmd.flags;
+                creq.cmd.ev_x100               = pcmd.ev_x100;
+                creq.cmd.wb_kelvin             = pcmd.wb_kelvin;
+                creq.cmd.wb_tint               = pcmd.wb_tint;
+                creq.cmd.uvc_brightness_permil = pcmd.uvc_brightness_permil;
+                creq.cmd.uvc_contrast_permil   = pcmd.uvc_contrast_permil;
+                creq.cmd.uvc_saturation_permil = pcmd.uvc_saturation_permil;
+                creq.cmd.uvc_gain_permil       = pcmd.uvc_gain_permil;
+                creq.cmd.ctrl_seq              = pcmd.cmd_seq;
+
+                std::lock_guard<std::mutex> lk(ullc_coord_mu_);
+                pending_color_ctrls_.push_back(std::move(creq));
+            }
+        }
+    }
+#endif
+
+    // Synchronize SHM global & per-tile telemetry back into AppState for real-time UI rendering
+    if (const auto* tbl = color_match_reg_.raw()) {
+        state_.color_match_mode       = int(color_match_reg_.mode());
+        state_.color_master_stream_id = color_match_reg_.master_stream_id();
+        state_.color_allow_physical   = color_match_reg_.allow_physical_ctrl();
+        state_.color_oneshot_stage    = tbl->one_shot_stage.load(std::memory_order_relaxed);
+        state_.color_ref_hold         = (tbl->reference_hold_active.load(std::memory_order_relaxed) != 0u);
+    }
+    for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+        auto& gt = state_.grid_tiles[qi];
+        if (!gt.assigned || gt.stream_id == 0u) continue;
+        gt.is_color_master = (state_.color_match_mode != 3 && gt.stream_id == state_.color_master_stream_id &&
+                              state_.color_master_stream_id != 0u);
+        const auto gp      = color_match_reg_.read_grade_params(gt.stream_id, gt.tally_state >= 2u);
+        gt.color_matched   = (!gt.is_color_master && state_.color_match_mode != 0 && gp.enabled != 0u);
+
+        ullc::UllcStreamPhysFeedback pfb{};
+        if (color_match_reg_.read_phys_feedback(gt.stream_id, pfb)) {
+            gt.applied_ev_x100  = pfb.applied_ev_x100;
+            gt.applied_wb_kelvin = pfb.applied_wb_kelvin;
+            gt.phys_caps_mask   = pfb.phys_caps_mask;
+            gt.phys_limit_flags = pfb.limit_flags;
+        }
+        gt.delta_e_ok     = float(color_match_reg_.read_delta_e_x1000(gt.stream_id)) * 0.001f;
+        gt.raw_delta_e_ok = float(color_match_reg_.read_raw_delta_e_x1000(gt.stream_id)) * 0.001f;
+        const auto ut = color_match_reg_.read_user_trim(gt.stream_id);
+        auto& ui_tr = state_.slot_color_trims[qi];
+        if (!state_.roi_dragging) {
+            for (int k = 0; k < 4; ++k) ui_tr.roi_rect[k] = ut.roi_rect[k];
+        }
+        ui_tr.strength        = ut.strength;
+        ui_tr.ev_trim         = ut.ev_trim;
+        ui_tr.temp_trim       = ut.temp_trim;
+        ui_tr.tint_trim       = ut.tint_trim;
+        ui_tr.contrast_trim   = ut.contrast_trim;
+        ui_tr.saturation_trim = ut.saturation_trim;
+        ui_tr.virtual_only    = (ut.virtual_only != 0u);
+        ui_tr.preview_split   = (gt.tally_state < 2u) && (ut.preview_split != 0u);
+        ui_tr.bypass          = (ut.bypass != 0u);
+    }
+#else
+    (void)now_ms;
+#endif
+}
+
 bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunchOptions& opts) {
     window_ = window;
     renderer_ = renderer;
@@ -1561,6 +2025,21 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
                                                                    : cfg.tally_port);
     std::snprintf(state_.pin_ip_buf, sizeof(state_.pin_ip_buf), "%s", cfg.pinned_sender_ip);
 
+#if defined(LVM_HAS_COLOR_MATCH)
+    if (color_match_reg_.open(opts.allow_ephemeral_port ? "lvm_ephemeral_test" : nullptr)) {
+        if (!opts.disable_config_io && !opts.allow_ephemeral_port) {
+            // Only seed SHM from Monitor prefs if no active leader is already running (e.g. OBS Studio)
+            if (color_match_reg_.raw()->solver_leader_pid.load(std::memory_order_acquire) == 0u) {
+                color_match_reg_.set_mode(static_cast<ullc::AutoMatchMode>(state_.color_match_mode));
+                if (state_.color_master_stream_id != 0u) {
+                    color_match_reg_.set_master_stream_id(state_.color_master_stream_id);
+                }
+                color_match_reg_.set_allow_physical_ctrl(state_.color_allow_physical);
+            }
+        }
+    }
+#endif
+
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     ullc_audit_hash_ = opts.ullc_audit_hash;
     if (opts.ullc_stream_id > 0) {
@@ -1604,6 +2083,9 @@ void MonitorApp::shutdown() {
         monitor_.save_config();
         save_ui_prefs();
     }
+#if defined(LVM_HAS_COLOR_MATCH)
+    color_match_reg_.release_leader();
+#endif
     vcam_mgr_.shutdown();
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     std::vector<PendingStopReq> final_stops;
@@ -1960,6 +2442,7 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
                 gt.name           = slot.name;
                 gt.ip             = slot.ip;
                 gt.codec          = slot.codec;
+                gt.stream_id      = slot.stream_id ? slot.stream_id : lv_ullc_stream_id_from_uuid(slot.key.c_str());
                 gt.bound_udp_port = raw_tel.bound_video_port;
                 gt.is_primary     = true;
                 gt.has_frame      = grid_tex_[qi].has_frame();
@@ -2117,6 +2600,8 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
         s.glitch = glitch;
         state_.history.push(s);
     }
+
+    tick_color_match_coordinator(now_ms);
 }
 
 void MonitorApp::restart_with_config(const LvmConfig& next, uint64_t now_ms) {
@@ -2189,9 +2674,17 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
             }
 #endif
             if (grid_slots_[qi].active_lvsp && !grid_slots_[qi].lvsp_source_id.empty()) {
-                if (grid_tex_[qi].update_source_d3d11(d3d_dev_, d3d_ctx_, monitor_,
-                                                      grid_slots_[qi].lvsp_source_id)) {
-                    any_pool_updated = true;
+                auto sf = monitor_.acquire_source_frame(grid_slots_[qi].lvsp_source_id, grid_tex_[qi].last_seq());
+                if (sf) {
+                    LvmFrameView fv = sf.view();
+                    const uint16_t lsid = grid_slots_[qi].stream_id
+                                              ? grid_slots_[qi].stream_id
+                                              : lv_ullc_stream_id_from_uuid(grid_slots_[qi].key.c_str());
+                    const bool is_pgm = (state_.grid_tiles[qi].tally_state >= 2u);
+                    apply_lvsp_color_match_cpu(lsid, is_pgm, qi, fv);
+                    if (grid_tex_[qi].upload_frame_view_d3d11(d3d_dev_, d3d_ctx_, fv)) {
+                        any_pool_updated = true;
+                    }
                 }
                 vcam_mgr_.maybe_export_d3d11_frame(qi, grid_tex_[qi]);
             }
@@ -2222,7 +2715,12 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
                 auto sf = monitor_.acquire_source_frame(grid_slots_[qi].lvsp_source_id,
                                                         grid_tex_[qi].last_seq());
                 if (sf) {
-                    const auto& fv = sf.view();
+                    LvmFrameView fv = sf.view();
+                    const uint16_t lsid = grid_slots_[qi].stream_id
+                                              ? grid_slots_[qi].stream_id
+                                              : lv_ullc_stream_id_from_uuid(grid_slots_[qi].key.c_str());
+                    const bool is_pgm = (state_.grid_tiles[qi].tally_state >= 2u);
+                    apply_lvsp_color_match_cpu(lsid, is_pgm, qi, fv);
                     grid_tex_[qi].upload_frame_view(renderer_, fv);
                     vcam_mgr_.maybe_export_cpu_frame(
                         qi, fv.data, fv.width, fv.height, fv.stride,
@@ -2313,6 +2811,27 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         };
         mcbs.on_camera_ctrl = [&](const RemoteCameraCtrlAction& act) {
             send_ullc_camera_ctrl(act, now_ms);
+        };
+        mcbs.on_set_color_match_mode = [&](int mode) {
+            set_color_match_mode(mode, now_ms);
+        };
+        mcbs.on_set_color_master = [&](uint16_t sid) {
+            set_color_master_stream(sid, now_ms);
+        };
+        mcbs.on_set_color_allow_phys = [&](bool allow) {
+            set_color_allow_physical(allow, now_ms);
+        };
+        mcbs.on_trigger_color_oneshot = [&]() {
+            trigger_color_oneshot(now_ms);
+        };
+        mcbs.on_reset_all_color_match = [&]() {
+            reset_all_color_match(now_ms);
+        };
+        mcbs.on_update_slot_color_trim = [&](int slot_idx, const UiStreamColorTrim& tr) {
+            update_slot_color_trim(slot_idx, tr, now_ms);
+        };
+        mcbs.on_reset_slot_color_match = [&](int slot_idx) {
+            reset_slot_color_match(slot_idx, now_ms);
         };
         mcbs.on_refresh_ullc_cameras = [&]() {
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
