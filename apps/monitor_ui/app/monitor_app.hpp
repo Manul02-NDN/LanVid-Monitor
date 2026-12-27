@@ -267,6 +267,8 @@ private:
 
     std::array<GridSlotRuntime, kMaxGridSlots> grid_slots_{};
     std::array<VideoTexture, kMaxGridSlots> grid_tex_{};
+    std::array<uint64_t, kMaxGridSlots> grid_last_refresh_ms_{};
+    bool low_spec_multiviewer_ = false;
     std::array<bool, kMaxGridSlots> persisted_vcam_enabled_{};
     std::vector<std::string> manually_stopped_keys_;
     uint32_t prev_vcam_live_mask_ = 0;

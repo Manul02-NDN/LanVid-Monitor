@@ -182,7 +182,13 @@ bool VideoTexture::save_ppm_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, c
     ctx->CopyResource(staging, src_tex);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+    HRESULT mhr = DXGI_ERROR_WAS_STILL_DRAWING;
+    for (int tries = 0; tries <= 50; ++tries) {
+        mhr = ctx->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+        if (SUCCEEDED(mhr) || mhr != DXGI_ERROR_WAS_STILL_DRAWING) break;
+        if (tries < 50) ::Sleep(1u);
+    }
+    if (FAILED(mhr) || !mapped.pData) {
         staging->Release();
         return false;
     }

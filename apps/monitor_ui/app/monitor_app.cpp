@@ -703,7 +703,8 @@ void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
     ucfg.tile_preview_mode = false;  // Standalone Solo view = full 1080p
     ucfg.pipeline_profile = static_cast<uint8_t>(
         state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
-    ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+    ucfg.output_fp16_surface = !low_spec_multiviewer_ && (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+    if (low_spec_multiviewer_) ucfg.rans_worker_threads = 2u;
     ucfg.compute_slot_hash = ullc_audit_hash_;
 
     state_.selected_ullc_uuid = cam.uuid;
@@ -866,7 +867,8 @@ void MonitorApp::sync_monitor_tally_states() {
             ucfg.tile_preview_mode   = want_preview;
             ucfg.pipeline_profile    = static_cast<uint8_t>(
                 state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
-            ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+            ucfg.output_fp16_surface = !low_spec_multiviewer_ && (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+    if (low_spec_multiviewer_) ucfg.rans_worker_threads = 2u;
             ucfg.compute_slot_hash   = ullc_audit_hash_;
             enqueue_async_task([this, idx = int(i), cam, ucfg, gen, old_eng = std::move(old_eng)]() mutable {
                 if (old_eng) {
@@ -1083,7 +1085,8 @@ void MonitorApp::sync_grid_receivers() {
             ucfg.tile_preview_mode   = want_preview;  // ARCH-02B V2-04: 960x540 tile preview (< 220 MB VRAM for 9 streams!)
             ucfg.pipeline_profile    = static_cast<uint8_t>(
                 state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
-            ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+            ucfg.output_fp16_surface = !low_spec_multiviewer_ && (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+    if (low_spec_multiviewer_) ucfg.rans_worker_threads = 2u;
             ucfg.compute_slot_hash   = ullc_audit_hash_;
 
             enqueue_async_task([this, idx = int(i), cam, ucfg, gen]() {
@@ -2509,6 +2512,23 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
     window_ = window;
     renderer_ = renderer;
     disable_config_io_ = opts.disable_config_io;
+#if defined(_WIN32)
+    {
+        DWORD cpus = ::GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        if (cpus == 0u) {
+            SYSTEM_INFO si{};
+            ::GetSystemInfo(&si);
+            cpus = si.dwNumberOfProcessors;
+        }
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        uint64_t ram_mb = 0ull;
+        if (::GlobalMemoryStatusEx(&ms)) {
+            ram_mb = static_cast<uint64_t>(ms.ullTotalPhys / (1024ull * 1024ull));
+        }
+        low_spec_multiviewer_ = (cpus <= 2u) || (ram_mb > 0ull && ram_mb <= 4608ull);
+    }
+#endif
 
     // ARCH-02B: Sovereign Diagnostics Flight Recorder + Crash BlackBox
     if (!opts.allow_ephemeral_port) {
@@ -2661,7 +2681,8 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         ucfg.is_obs_host = false;
         ucfg.pipeline_profile = static_cast<uint8_t>(
             state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
-        ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+        ucfg.output_fp16_surface = !low_spec_multiviewer_ && (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
+    if (low_spec_multiviewer_) ucfg.rans_worker_threads = 2u;
         ucfg.compute_slot_hash = opts.ullc_audit_hash;
         if (ullc_engine_->start(ucfg)) {
             ullc_engine_->set_obs_tally_state(2u);
@@ -3325,12 +3346,23 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
     if (d3d_dev_ && d3d_ctx_) {
         bool any_pool_updated = false;
         for (size_t qi = 0; qi < kMaxGridSlots; ++qi) {
+            if (low_spec_multiviewer_) {
+                const bool is_solo = (state_.solo_tile_index == int(qi));
+                const bool is_active_tally = (state_.grid_tiles[qi].tally_state > 0u);
+                const bool vcam_on = state_.grid_tiles[qi].vcam_enabled;
+                // Lightweight Multiviewer Mode (<= 2 cores / <= 4.5 GB RAM): throttle inactive tiles to ~5 Hz.
+                if (!is_solo && !is_active_tally && !vcam_on &&
+                    grid_last_refresh_ms_[qi] != 0ull && now_ms < grid_last_refresh_ms_[qi] + 200ull) {
+                    continue;
+                }
+            }
 #if defined(LVM_HAS_ULLC_D3D11)
             if (grid_slots_[qi].engine) {
                 ullc::UllcSharedGpuSlot slot_desc{};
                 if (grid_tex_[qi].update_ullc_d3d11(d3d_dev_, *grid_slots_[qi].engine, &slot_desc,
                                                     target_horizon_qpc_ns)) {
                     any_pool_updated = true;
+                    grid_last_refresh_ms_[qi] = now_ms;
                 }
                 vcam_mgr_.maybe_export_d3d11_frame(qi, grid_tex_[qi], slot_desc.capture_ts_ns);
                 continue;
@@ -3349,6 +3381,7 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
                     apply_lvsp_color_match_cpu(lsid, is_pgm, qi, fv);
                     if (grid_tex_[qi].upload_frame_view_d3d11(d3d_dev_, d3d_ctx_, fv)) {
                         any_pool_updated = true;
+                        grid_last_refresh_ms_[qi] = now_ms;
                     }
                 }
                 vcam_mgr_.maybe_export_d3d11_frame(qi, grid_tex_[qi], lvsp_cap_ns);

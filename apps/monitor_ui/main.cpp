@@ -16,6 +16,7 @@
 #include <imgui_impl_dx11.h>
 #if defined(LVM_HAS_ULLC_D3D11)
 #include <ullc/d3d11_receiver.hpp>
+#include <ullc/low_spec_uma.hpp>
 #endif
 #ifdef small
 #undef small
@@ -156,7 +157,22 @@ struct Win32D3d11Presenter {
             fac5->Release();
         }
 
-        // Select preferred OBS LUID if published, else discrete GPU with max DedicatedVideoMemory (e.g. Radeon RX 570)
+        // Low-Spec UMA Tier detection (<= 2 logical CPUs or <= 4.5 GB RAM):
+        // Pin to DXGI[0] UMA adapter when present to eliminate legacy dGPU busy-spin and Optimus copies.
+        bool low_spec_prefer_dxgi0 = false;
+        uint64_t dxgi0_uma_luid = 0;
+#if defined(LVM_HAS_ULLC_D3D11)
+        {
+            ullc::LowSpecHostProfile hp = ullc::detect_win32_cpu_ram_profile();
+            ullc::populate_dxgi_profile(fac2, hp);
+            const ullc::LowSpecUmaPolicy pol = ullc::evaluate_low_spec_uma_policy(hp);
+            low_spec_prefer_dxgi0 = pol.prefer_dxgi0_uma && (hp.dxgi0_luid != 0ull);
+            dxgi0_uma_luid = hp.dxgi0_luid;
+        }
+#endif
+
+        // Select preferred OBS LUID if published, else DXGI[0] UMA on low-spec dual-GPU laptops,
+        // else discrete GPU with max DedicatedVideoMemory (e.g. Radeon RX 570).
         IDXGIAdapter1* best_adapter = nullptr;
         SIZE_T best_vram = 0;
         for (UINT idx = 0;; ++idx) {
@@ -171,6 +187,11 @@ struct Win32D3d11Presenter {
             const uint64_t cand_luid =
                 (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32u) | uint64_t(desc.AdapterLuid.LowPart);
             if (preferred_luid != 0 && cand_luid == preferred_luid) {
+                if (best_adapter) best_adapter->Release();
+                best_adapter = cand;
+                break;
+            }
+            if (preferred_luid == 0 && low_spec_prefer_dxgi0 && cand_luid == dxgi0_uma_luid) {
                 if (best_adapter) best_adapter->Release();
                 best_adapter = cand;
                 break;
@@ -304,6 +325,14 @@ int main(int argc, char** argv) {
     lvm::ui::AppLaunchOptions opts;
     bool demo_loopback = false;
     bool opt_allow_tearing = false;
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    {
+        const auto hp = ullc::detect_win32_cpu_ram_profile();
+        if (ullc::evaluate_low_spec_uma_policy(hp).prefer_allow_tearing) {
+            opt_allow_tearing = true;
+        }
+    }
+#endif
     std::string capture_dir;
     double run_seconds = 0.0;
     std::string stats_out_path;
