@@ -43,9 +43,9 @@ inline void bgra_to_nv12_bt709(const uint8_t* src,
     const int idx_b = is_rgba ? 2 : 0;
 
     // BT.709 Limited/Studio Range (8-bit fixed-point Q8):
-    //   Y  = (( 47*R + 157*G +  16*B + 128) >> 8) + 16
-    //   Cb = ((-26*R -  87*G + 112*B + 128) >> 8) + 128
-    //   Cr = ((112*R - 102*G -  10*B + 128) >> 8) + 128
+    //   Y  = (( 47*R + 157*G +  16*B + 128) >> 8) + 16   (0 -> 16, 255 -> 235 exact)
+    //   Cb = ((-26*R -  86*G + 112*B + 128) >> 8) + 128  (neutral -> 128 exact)
+    //   Cr = ((112*R - 102*G -  10*B + 128) >> 8) + 128  (neutral -> 128 exact)
     if (src_w == dst_w && src_h == dst_h) {
         for (int y = 0; y < dst_h; y += 2) {
             const uint8_t* srow0 = src + size_t(y) * size_t(src_stride);
@@ -74,7 +74,7 @@ inline void bgra_to_nv12_bt709(const uint8_t* src,
                 const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
                 const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
 
-                uvrow[x + 0] = clamp_u8(((-26 * r_avg - 87 * g_avg + 112 * b_avg + 128) >> 8) + 128);
+                uvrow[x + 0] = clamp_u8(((-26 * r_avg - 86 * g_avg + 112 * b_avg + 128) >> 8) + 128);
                 uvrow[x + 1] = clamp_u8(((112 * r_avg - 102 * g_avg - 10 * b_avg + 128) >> 8) + 128);
             }
         }

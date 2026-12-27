@@ -171,6 +171,20 @@ if(LVM_BUILD_TESTS)
   lvm_add_test_target(test_config_store     tests/test_config_store.cpp)
   lvm_add_test_target(test_lanvid_loopback  tests/test_lanvid_loopback.cpp)
   lvm_add_test_target(test_vcam_and_9streams tests/test_vcam_and_9streams.cpp)
+  lvm_add_test_target(test_universal_tally_all_transports_and_vcam tests/test_universal_tally_all_transports_and_vcam.cpp)
+  if(EXISTS "${ULLC_CODEC_DIR}/libullc/include/ullc/d3d11_receiver.hpp")
+    target_include_directories(test_universal_tally_all_transports_and_vcam PRIVATE "${ULLC_CODEC_DIR}/libullc/include")
+    target_compile_definitions(test_universal_tally_all_transports_and_vcam PRIVATE LVM_HAS_ULLC_HEADERS=1)
+  endif()
+  find_program(LVM_LVDIAG_INSPECT_EXE
+    NAMES lvdiag_inspect lvdiag_inspect.exe
+    HINTS "${LANVID_SDK_DIR}/bin" "${CMAKE_CURRENT_SOURCE_DIR}/../sdk-win64/bin"
+  )
+  if(LVM_LVDIAG_INSPECT_EXE)
+    target_compile_definitions(test_universal_tally_all_transports_and_vcam PRIVATE
+      LVDIAG_INSPECT_EXE="${LVM_LVDIAG_INSPECT_EXE}"
+    )
+  endif()
   if(WIN32 AND TARGET lanvid_virtual_cam)
     add_dependencies(test_vcam_and_9streams lanvid_virtual_cam)
     target_link_libraries(test_vcam_and_9streams PRIVATE ole32 oleaut32 strmiids uuid advapi32)

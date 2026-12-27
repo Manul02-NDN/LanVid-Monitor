@@ -33,11 +33,27 @@
 namespace lvm::vcam {
 
 inline constexpr uint32_t kVCamMagic          = 0x4D43564Cu;  // "LVCM"
-inline constexpr uint32_t kVCamVersion        = 1u;
+inline constexpr uint32_t kVCamVersion        = 2u;
 inline constexpr size_t   kVCamRingSlots      = 3u;
 inline constexpr size_t   kVCamMaxReaderPids  = 8u;
+inline constexpr size_t   kVCamMaxVcamReaders = 4u;
 inline constexpr uint64_t kVCamWriterStaleNs  = 1'500'000'000ULL;  // 1.5 s
 inline constexpr uint64_t kVCamReaderStaleNs  = 1'500'000'000ULL;  // 1.5 s
+inline constexpr uint64_t kVCamPullTimeoutNs  =   600'000'000ULL;  // 600 ms
+
+inline constexpr uint8_t kVCamPinClosed          = 0u;
+inline constexpr uint8_t kVCamPinPaused          = 1u;
+inline constexpr uint8_t kVCamPinActivelyPulling = 2u;
+inline constexpr uint8_t kVCamTallyObsOnlyFlag   = 0x80u;
+
+struct VCamReaderEntry {
+    std::atomic<uint32_t> pid{0u};
+    std::atomic<uint8_t>  pin_state{0u};       // 0=Closed, 1=Paused, 2=ActivelyPulling
+    std::atomic<uint8_t>  is_obs_process{0u};  // 1 if reader process is obs64.exe / obs32.exe
+    uint16_t              reserved{0u};
+    std::atomic<uint64_t> last_pull_qpc_ns{0ull};
+};
+static_assert(sizeof(VCamReaderEntry) == 16u, "VCamReaderEntry must be 16 bytes");
 
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -55,9 +71,9 @@ struct alignas(64) VCamSlotMeta {
 
 struct alignas(64) VCamShmLayout {
     std::atomic<uint32_t> magic{0u};
-    uint32_t              version       = kVCamVersion;
-    uint32_t              slot_index    = 0u;  // 0..8 -> LanVid Cam 1..9
-    uint32_t              reserved_hdr0 = 0u;
+    uint32_t              version         = kVCamVersion;
+    uint32_t              slot_index      = 0u;  // 0..8 -> LanVid Cam 1..9
+    std::atomic<uint32_t> bound_stream_id{0u};   // Canonical camera stream_id routed to this VCam slot
 
     std::atomic<uint32_t> writer_pid{0u};
     std::atomic<uint32_t> vcam_enabled{0u};   // 1 = Virtual Camera toggled ON in LanVid Monitor
@@ -74,6 +90,7 @@ struct alignas(64) VCamShmLayout {
     std::atomic<uint32_t> latest_ring_idx{0u};
 
     std::array<std::atomic<uint32_t>, kVCamMaxReaderPids> reader_pids{};
+    std::array<VCamReaderEntry, kVCamMaxVcamReaders>      vcam_readers{};
 
     std::atomic<uint64_t> name_seq{0ull};  // Even = stable, Odd = write in progress
     char                  camera_name[128]{};
@@ -263,6 +280,92 @@ public:
 
     uint32_t slot_index() const noexcept { return slot_idx_; }
     VCamShmLayout* raw_header() const noexcept { return hdr_; }
+
+    void set_bound_stream_id(uint32_t stream_id) noexcept {
+        if (!is_open()) return;
+        hdr_->bound_stream_id.store(stream_id, std::memory_order_release);
+    }
+
+    uint32_t bound_stream_id() const noexcept {
+        if (!is_open()) return 0u;
+        return hdr_->bound_stream_id.load(std::memory_order_acquire);
+    }
+
+    // Updates this reader process's entry in `vcam_readers[0..3]` (called by LanVidVirtualCam.dll).
+    void update_vcam_reader_state(uint8_t pin_state,
+                                  uint8_t is_obs_process,
+                                  uint64_t now_qpc_ns = 0ull,
+                                  uint32_t override_pid = 0u) noexcept {
+        if (!is_open()) return;
+        const uint32_t pid = (override_pid != 0u) ? override_pid : shm_detail::self_pid();
+        const uint64_t ts  = (now_qpc_ns != 0ull) ? now_qpc_ns : shm_detail::steady_now_ns();
+
+        if (pin_state == kVCamPinClosed) {
+            for (auto& e : hdr_->vcam_readers) {
+                if (e.pid.load(std::memory_order_acquire) == pid) {
+                    e.pin_state.store(kVCamPinClosed, std::memory_order_release);
+                    e.last_pull_qpc_ns.store(0ull, std::memory_order_release);
+                    e.is_obs_process.store(0u, std::memory_order_release);
+                    uint32_t expected = pid;
+                    (void)e.pid.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel);
+                }
+            }
+            return;
+        }
+
+        // Update existing entry for this PID
+        for (auto& e : hdr_->vcam_readers) {
+            if (e.pid.load(std::memory_order_acquire) == pid) {
+                e.is_obs_process.store(is_obs_process ? 1u : 0u, std::memory_order_relaxed);
+                if (pin_state == kVCamPinActivelyPulling) {
+                    e.last_pull_qpc_ns.store(ts, std::memory_order_release);
+                }
+                e.pin_state.store(pin_state, std::memory_order_release);
+                return;
+            }
+        }
+        // Claim a free (or dead/stale) slot
+        for (auto& e : hdr_->vcam_readers) {
+            uint32_t cur = e.pid.load(std::memory_order_acquire);
+            const bool reusable = (cur == 0u) ||
+                                  (override_pid == 0u && !shm_detail::is_pid_alive(cur));
+            if (reusable && e.pid.compare_exchange_strong(cur, pid, std::memory_order_acq_rel)) {
+                e.is_obs_process.store(is_obs_process ? 1u : 0u, std::memory_order_relaxed);
+                e.last_pull_qpc_ns.store((pin_state == kVCamPinActivelyPulling) ? ts : 0ull,
+                                         std::memory_order_release);
+                e.pin_state.store(pin_state, std::memory_order_release);
+                return;
+            }
+        }
+    }
+
+    // Evaluates `vcam_readers[0..3]` for CTRL_VCAM tally arbitration:
+    //   - External non-OBS reader actively pulling (<= 600 ms) -> 2 (LV_TALLY_PROGRAM)
+    //   - Only obs64.exe/obs32.exe actively pulling (<= 600 ms) -> 0x82 (LV_TALLY_PROGRAM | LV_TALLY_VCAM_FLAG_OBS_ONLY)
+    //   - No active reader within 600 ms -> 0 (LV_TALLY_STANDBY)
+    uint8_t evaluate_vcam_tally_byte(uint64_t now_qpc_ns = 0ull, bool check_pid_alive = true) const noexcept {
+        if (!is_open()) return 0u;
+        const uint64_t now = (now_qpc_ns != 0ull) ? now_qpc_ns : shm_detail::steady_now_ns();
+        bool any_external = false;
+        bool any_obs = false;
+        for (const auto& e : hdr_->vcam_readers) {
+            const uint32_t pid = e.pid.load(std::memory_order_acquire);
+            if (pid == 0u) continue;
+            if (e.pin_state.load(std::memory_order_acquire) != kVCamPinActivelyPulling) continue;
+            const uint64_t last_pull = e.last_pull_qpc_ns.load(std::memory_order_acquire);
+            if (last_pull == 0ull) continue;
+            if (now > last_pull && (now - last_pull) > kVCamPullTimeoutNs) continue;
+            if (check_pid_alive && !shm_detail::is_pid_alive(pid)) continue;
+            if (e.is_obs_process.load(std::memory_order_acquire) != 0u) {
+                any_obs = true;
+            } else {
+                any_external = true;
+            }
+        }
+        if (any_external) return 2u;
+        if (any_obs) return static_cast<uint8_t>(2u | kVCamTallyObsOnlyFlag);
+        return 0u;
+    }
 
     // ---- Writer API (`LanVidMonitor.exe`) ----
     void update_writer_status(bool enabled,

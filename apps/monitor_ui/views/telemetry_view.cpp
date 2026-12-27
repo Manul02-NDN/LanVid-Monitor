@@ -272,6 +272,41 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
             ImGui::BeginDisabled();
         }
 
+        // 0. 3-Mode Image Profile Selector (Low-Light Clean / Studio Sharp / Hardware HEVC)
+        {
+            draw_setting_row_header(
+                state.lang == UiLang::Uk ? "Профіль зображення" : "Image Profile",
+                state.lang == UiLang::Uk ? "Авто 3DNR для слабкого світла, різкість або апаратний HEVC"
+                                         : "Auto 3DNR for low-light, studio sharpness, or hardware HEVC",
+                pal, fonts);
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            const char* prof_labels_uk[3] = {
+                "Чиста картинка / Слабке світло (Auto 3DNR)",
+                "Студія / Макс. різкість",
+                "Апаратний HEVC"
+            };
+            const char* prof_labels_en[3] = {
+                "Clean Picture / Low-Light (Auto 3DNR)",
+                "Studio / Max Sharpness",
+                "Hardware HEVC"
+            };
+            const char** prof_labels = (state.lang == UiLang::Uk) ? prof_labels_uk : prof_labels_en;
+            const int cur_p = std::clamp(state.image_profile, 0, 2);
+            ImGui::SetNextItemWidth(iw);
+            if (ImGui::BeginCombo("##image_profile_combo", prof_labels[cur_p])) {
+                for (int pi = 0; pi < 3; ++pi) {
+                    if (ImGui::Selectable(prof_labels[pi], pi == cur_p)) {
+                        state.image_profile = pi;
+                        if (cbs.on_image_profile_changed) cbs.on_image_profile_changed(pi);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::Dummy(ImVec2(0.0f, 10.0f));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        }
+
         // 1. Pixel format
         draw_setting_row_header(tr(state.lang, Str::LabelPixelFormat),
                                 tr(state.lang, Str::SubPixelFormat), pal, fonts);
@@ -608,6 +643,14 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
                                              : "Export Diagnostics (.lvdiag)",
                     pal, 30.0f)) {
                 if (cbs.on_diag_export) cbs.on_diag_export();
+            }
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            if (studio_secondary_button(
+                    "##btn_collect_studio_lvdiag",
+                    state.lang == UiLang::Uk ? "Зібрати діагностику студії (studio_bundle.lvdiag)"
+                                             : "Collect Studio Diagnostics (studio_bundle.lvdiag)",
+                    pal, 30.0f)) {
+                if (cbs.on_collect_studio_bundle) cbs.on_collect_studio_bundle();
             }
         }
     }

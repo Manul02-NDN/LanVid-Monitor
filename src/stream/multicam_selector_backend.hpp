@@ -62,6 +62,8 @@ public:
     int acquire_source_frame(const std::string& source_id, uint64_t min_seq,
                              LvmFrameView& out_view, LvmFrameLease& out_lease) override;
     void release_source_frame(const std::string& source_id, LvmFrameLease lease) override;
+    LvmErrorCode set_source_tally(const std::string& source_id, uint8_t tally_state,
+                                  uint32_t lease_epoch, uint8_t flags = 0u) override;
 
     BackendTelemetry collect_telemetry() const override;
 

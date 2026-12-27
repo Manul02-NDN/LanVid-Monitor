@@ -243,6 +243,10 @@ public:
     int set_audio_enabled(bool enabled) { return lvm_set_audio_enabled(handle_, enabled ? 1 : 0); }
     int set_audio_volume(float vol) { return lvm_set_audio_volume(handle_, vol); }
     int set_audio_mute(bool muted) { return lvm_set_audio_mute(handle_, muted ? 1 : 0); }
+    int set_source_tally(const std::string& source_id, uint8_t tally_state,
+                         uint32_t lease_epoch, uint8_t flags = 0u) {
+        return lvm_set_source_tally(handle_, source_id.c_str(), tally_state, lease_epoch, flags);
+    }
 
     LvmTelemetry telemetry() const {
         LvmTelemetry t{};

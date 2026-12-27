@@ -13,6 +13,8 @@
 #include <objbase.h>
 #include <dshow.h>
 #include <dvdmedia.h>
+#include <d3d9.h>
+#include <dxva2api.h>
 
 #include <algorithm>
 #include <array>
@@ -62,12 +64,27 @@ enum class PixFmt : uint8_t {
     RGB32 = 2,
 };
 
+uint8_t detect_is_obs_process_once() noexcept {
+    static const uint8_t cached = []() -> uint8_t {
+        wchar_t path[MAX_PATH]{};
+        const DWORD len = ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH) return 0u;
+        const wchar_t* base = path;
+        for (const wchar_t* p = path; *p; ++p) {
+            if (*p == L'\\' || *p == L'/') base = p + 1;
+        }
+        return (_wcsicmp(base, L"obs64.exe") == 0 || _wcsicmp(base, L"obs32.exe") == 0) ? 1u : 0u;
+    }();
+    return cached;
+}
+
 struct VideoModeSpec {
     int            width;
     int            height;
     REFERENCE_TIME avg_time_100ns;  // 10,000,000 / fps (e.g. 166667 = 60fps, 333333 = 30fps)
     PixFmt         fmt;
     bool           rgb32_bottom_up;  // True when RGB32 biHeight > 0
+    bool           use_vih2 = true;  // True = preferred FORMAT_VideoInfo2 with BT.709 16..235 DXVA2_ExtendedFormat
 };
 
 size_t calc_image_bytes(int w, int h, PixFmt fmt) noexcept {
@@ -106,46 +123,81 @@ void delete_media_type_ptr(AM_MEDIA_TYPE* pmt) noexcept {
     ::CoTaskMemFree(pmt);
 }
 
+void fill_bmi_header(BITMAPINFOHEADER& bmi, const VideoModeSpec& spec, size_t img_bytes) noexcept {
+    bmi.biSize      = sizeof(BITMAPINFOHEADER);
+    bmi.biWidth     = spec.width;
+    bmi.biPlanes    = 1;
+    bmi.biSizeImage = static_cast<DWORD>(img_bytes);
+    if (spec.fmt == PixFmt::NV12) {
+        bmi.biHeight      = spec.height;
+        bmi.biBitCount    = 12;
+        bmi.biCompression = kFourccNV12;
+    } else if (spec.fmt == PixFmt::YUY2) {
+        bmi.biHeight      = spec.height;
+        bmi.biBitCount    = 16;
+        bmi.biCompression = kFourccYUY2;
+    } else {
+        bmi.biHeight      = spec.rgb32_bottom_up ? spec.height : -spec.height;
+        bmi.biBitCount    = 32;
+        bmi.biCompression = BI_RGB;
+    }
+}
+
 bool fill_media_type_from_spec(AM_MEDIA_TYPE& out, const VideoModeSpec& spec) noexcept {
     std::memset(&out, 0, sizeof(out));
-    auto* vih = static_cast<VIDEOINFOHEADER*>(::CoTaskMemAlloc(sizeof(VIDEOINFOHEADER)));
-    if (!vih) return false;
-    std::memset(vih, 0, sizeof(VIDEOINFOHEADER));
-
     const size_t img_bytes = calc_image_bytes(spec.width, spec.height, spec.fmt);
-    vih->rcSource          = RECT{0, 0, spec.width, spec.height};
-    vih->rcTarget          = RECT{0, 0, spec.width, spec.height};
-    vih->AvgTimePerFrame   = (spec.avg_time_100ns >= 100000) ? spec.avg_time_100ns : 166667;
-    vih->dwBitRate         = static_cast<DWORD>(
-        (uint64_t(img_bytes) * 8ull * 10'000'000ull) / uint64_t(vih->AvgTimePerFrame));
-
-    vih->bmiHeader.biSize      = sizeof(BITMAPINFOHEADER);
-    vih->bmiHeader.biWidth     = spec.width;
-    vih->bmiHeader.biPlanes    = 1;
-    vih->bmiHeader.biSizeImage = static_cast<DWORD>(img_bytes);
-    if (spec.fmt == PixFmt::NV12) {
-        vih->bmiHeader.biHeight      = spec.height;
-        vih->bmiHeader.biBitCount    = 12;
-        vih->bmiHeader.biCompression = kFourccNV12;
-    } else if (spec.fmt == PixFmt::YUY2) {
-        vih->bmiHeader.biHeight      = spec.height;
-        vih->bmiHeader.biBitCount    = 16;
-        vih->bmiHeader.biCompression = kFourccYUY2;
-    } else {
-        vih->bmiHeader.biHeight      = spec.rgb32_bottom_up ? spec.height : -spec.height;
-        vih->bmiHeader.biBitCount    = 32;
-        vih->bmiHeader.biCompression = BI_RGB;
-    }
+    const REFERENCE_TIME avg_time = (spec.avg_time_100ns >= 100000) ? spec.avg_time_100ns : 166667;
+    const DWORD bit_rate = static_cast<DWORD>(
+        (uint64_t(img_bytes) * 8ull * 10'000'000ull) / uint64_t(avg_time));
 
     out.majortype            = MEDIATYPE_Video;
     out.subtype              = subtype_for_fmt(spec.fmt);
     out.bFixedSizeSamples    = TRUE;
     out.bTemporalCompression = FALSE;
     out.lSampleSize          = static_cast<ULONG>(img_bytes);
-    out.formattype           = FORMAT_VideoInfo;
     out.pUnk                 = nullptr;
-    out.cbFormat             = sizeof(VIDEOINFOHEADER);
-    out.pbFormat             = reinterpret_cast<BYTE*>(vih);
+
+    if (spec.use_vih2) {
+        auto* vih2 = static_cast<VIDEOINFOHEADER2*>(::CoTaskMemAlloc(sizeof(VIDEOINFOHEADER2)));
+        if (!vih2) return false;
+        std::memset(vih2, 0, sizeof(VIDEOINFOHEADER2));
+        vih2->rcSource           = RECT{0, 0, spec.width, spec.height};
+        vih2->rcTarget           = RECT{0, 0, spec.width, spec.height};
+        vih2->AvgTimePerFrame    = avg_time;
+        vih2->dwBitRate          = bit_rate;
+        vih2->dwInterlaceFlags   = 0;
+        vih2->dwPictAspectRatioX = static_cast<DWORD>(spec.width);
+        vih2->dwPictAspectRatioY = static_cast<DWORD>(spec.height);
+
+        DXVA2_ExtendedFormat ext{};
+        ext.SampleFormat           = DXVA2_SampleProgressiveFrame;
+        ext.VideoChromaSubsampling = DXVA2_VideoChromaSubsampling_MPEG2;
+        ext.NominalRange           = (spec.fmt == PixFmt::RGB32) ? DXVA2_NominalRange_0_255
+                                                                 : DXVA2_NominalRange_16_235;
+        ext.VideoTransferMatrix    = DXVA2_VideoTransferMatrix_BT709;
+        ext.VideoPrimaries         = DXVA2_VideoPrimaries_BT709;
+        ext.VideoTransferFunction  = DXVA2_VideoTransFunc_709;
+        vih2->dwControlFlags = (ext.value & 0xFFFFFF00u) | AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
+
+        fill_bmi_header(vih2->bmiHeader, spec, img_bytes);
+        out.formattype = FORMAT_VideoInfo2;
+        out.cbFormat   = sizeof(VIDEOINFOHEADER2);
+        out.pbFormat   = reinterpret_cast<BYTE*>(vih2);
+        return true;
+    }
+
+    auto* vih = static_cast<VIDEOINFOHEADER*>(::CoTaskMemAlloc(sizeof(VIDEOINFOHEADER)));
+    if (!vih) return false;
+    std::memset(vih, 0, sizeof(VIDEOINFOHEADER));
+    vih->rcSource        = RECT{0, 0, spec.width, spec.height};
+    vih->rcTarget        = RECT{0, 0, spec.width, spec.height};
+    vih->AvgTimePerFrame = avg_time;
+    vih->dwBitRate       = bit_rate;
+    fill_bmi_header(vih->bmiHeader, spec, img_bytes);
+
+    out.formattype = FORMAT_VideoInfo;
+    out.cbFormat   = sizeof(VIDEOINFOHEADER);
+    out.pbFormat   = reinterpret_cast<BYTE*>(vih);
     return true;
 }
 
@@ -234,6 +286,7 @@ bool parse_media_type_to_spec(const AM_MEDIA_TYPE* pmt, VideoModeSpec& out) noex
     out.avg_time_100ns  = avg_t;
     out.fmt             = fmt;
     out.rgb32_bottom_up = (fmt == PixFmt::RGB32) ? (raw_h > 0) : false;
+    out.use_vih2        = IsEqualGUID(pmt->formattype, FORMAT_VideoInfo2) ? true : false;
     return true;
 }
 
@@ -762,17 +815,17 @@ VideoModeSpec LanVidVCamPin::query_preferred_default_mode() const {
 }
 
 std::vector<VideoModeSpec> LanVidVCamPin::build_supported_modes() const {
-    std::vector<VideoModeSpec> modes;
-    modes.reserve(30);
+    std::vector<VideoModeSpec> base_modes;
+    base_modes.reserve(30);
 
     auto push_unique = [&](const VideoModeSpec& s) {
-        for (const auto& m : modes) {
+        for (const auto& m : base_modes) {
             if (m.width == s.width && m.height == s.height &&
                 std::abs(m.avg_time_100ns - s.avg_time_100ns) < 1500 && m.fmt == s.fmt) {
                 return;
             }
         }
-        modes.push_back(s);
+        base_modes.push_back(s);
     };
 
     // 1. Explicit SetFormat choice or current live stream's native resolution/fps comes FIRST!
@@ -781,9 +834,9 @@ std::vector<VideoModeSpec> LanVidVCamPin::build_supported_modes() const {
         std::lock_guard<std::mutex> lk(pin_mu_);
         lead = has_explicit_format_ ? cur_spec_ : query_preferred_default_mode();
     }
-    push_unique({lead.width, lead.height, lead.avg_time_100ns, PixFmt::NV12, true});
-    push_unique({lead.width, lead.height, lead.avg_time_100ns, PixFmt::YUY2, true});
-    push_unique({lead.width, lead.height, lead.avg_time_100ns, PixFmt::RGB32, true});
+    push_unique({lead.width, lead.height, lead.avg_time_100ns, PixFmt::NV12, true, true});
+    push_unique({lead.width, lead.height, lead.avg_time_100ns, PixFmt::YUY2, true, true});
+    push_unique({lead.width, lead.height, lead.avg_time_100ns, PixFmt::RGB32, true, true});
 
     // 2. Full Studio Broadcast Matrix (1080p, 720p, 360p across 60/50/30/25/24 fps)
     struct ResFps { int w; int h; REFERENCE_TIME rt; };
@@ -798,9 +851,22 @@ std::vector<VideoModeSpec> LanVidVCamPin::build_supported_modes() const {
         { 640,  360, 333333},  // 30 fps
     };
     for (const auto& rf : kMatrix) {
-        push_unique({rf.w, rf.h, rf.rt, PixFmt::NV12, true});
-        push_unique({rf.w, rf.h, rf.rt, PixFmt::YUY2, true});
-        push_unique({rf.w, rf.h, rf.rt, PixFmt::RGB32, true});
+        push_unique({rf.w, rf.h, rf.rt, PixFmt::NV12, true, true});
+        push_unique({rf.w, rf.h, rf.rt, PixFmt::YUY2, true, true});
+        push_unique({rf.w, rf.h, rf.rt, PixFmt::RGB32, true, true});
+    }
+
+    // Preferred FORMAT_VideoInfo2 (with BT.709 16..235 DXVA2_ExtendedFormat) first (0..N-1),
+    // followed by FORMAT_VideoInfo fallback (N..2N-1) for legacy DirectShow apps.
+    std::vector<VideoModeSpec> modes;
+    modes.reserve(base_modes.size() * 2u);
+    for (auto m : base_modes) {
+        m.use_vih2 = true;
+        modes.push_back(m);
+    }
+    for (auto m : base_modes) {
+        m.use_vih2 = false;
+        modes.push_back(m);
     }
     return modes;
 }
@@ -1079,7 +1145,7 @@ HRESULT STDMETHODCALLTYPE LanVidVCamPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE
 
     auto* scc = reinterpret_cast<VIDEO_STREAM_CONFIG_CAPS*>(pSCC);
     std::memset(scc, 0, sizeof(*scc));
-    scc->guid                 = FORMAT_VideoInfo;
+    scc->guid                 = m.use_vih2 ? FORMAT_VideoInfo2 : FORMAT_VideoInfo;
     scc->VideoStandard        = 0;
     scc->InputSize            = SIZE{m.width, m.height};
     scc->MinCroppingSize      = SIZE{160, 120};
@@ -1229,10 +1295,12 @@ void LanVidVCamPin::push_loop() {
     std::vector<uint8_t> standby_nv12(out_nv12_sz);
     render_standby_nv12(standby_nv12.data(), out_w, out_h, slot_idx_);
 
+    const uint8_t is_obs = detect_is_obs_process_once();
     VCamSharedBus bus;
     g_proc_slot_pins[slot_idx_].fetch_add(1, std::memory_order_acq_rel);
     if (bus.open(slot_idx_, false)) {
         bus.register_reader();
+        bus.update_vcam_reader_state(kVCamPinPaused, is_obs);
     }
 
     HANDLE timer = ::CreateWaitableTimerExW(
@@ -1268,6 +1336,7 @@ void LanVidVCamPin::push_loop() {
                 last_open_try100 = elapsed_100ns;
                 if (bus.open(slot_idx_, false)) {
                     bus.register_reader();
+                    bus.update_vcam_reader_state(kVCamPinPaused, is_obs);
                     last_hb_qpc_100 = elapsed_100ns;
                 }
             }
@@ -1338,6 +1407,8 @@ void LanVidVCamPin::push_loop() {
             if (hr != S_OK) {
                 // Downstream rejected or stopped accepting samples
                 if (FAILED(hr)) break;
+            } else if (bus.is_open()) {
+                bus.update_vcam_reader_state(kVCamPinActivelyPulling, is_obs);
             }
         } else {
             sample->Release();
@@ -1364,6 +1435,7 @@ void LanVidVCamPin::push_loop() {
 
     if (timer) ::CloseHandle(timer);
     if (g_proc_slot_pins[slot_idx_].fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        bus.update_vcam_reader_state(kVCamPinClosed, is_obs);
         bus.unregister_reader();
     }
     bus.close();

@@ -52,7 +52,7 @@ uint calc_y_bt709(int3 rgb) {
 
 void calc_uv_bt709(int3 a, int3 b, int3 c, int3 d, out uint u_out, out uint v_out) {
     int3 avg = (a + b + c + d + int3(2, 2, 2)) >> 2;
-    int cb = ((-26 * avg.r - 87 * avg.g + 112 * avg.b + 128) >> 8) + 128;
+    int cb = ((-26 * avg.r - 86 * avg.g + 112 * avg.b + 128) >> 8) + 128;
     int cr = ((112 * avg.r - 102 * avg.g - 10 * avg.b + 128) >> 8) + 128;
     u_out = uint(clamp(cb, 0, 255));
     v_out = uint(clamp(cr, 0, 255));
@@ -256,7 +256,8 @@ void VCamExportManager::sync_slot_metadata(size_t slot_idx,
                                            int width,
                                            int height,
                                            float fps,
-                                           const std::string& camera_name) {
+                                           const std::string& camera_name,
+                                           uint32_t bound_stream_id) {
     if (slot_idx >= kSlots) return;
     auto& sl = slots_[slot_idx];
     if (!sl.enabled) return;
@@ -278,8 +279,16 @@ void VCamExportManager::sync_slot_metadata(size_t slot_idx,
     clamp_export_dimensions(width, height, out_w, out_h);
     const uint32_t fps_num = (fps >= 10.0f && fps <= 120.0f) ? static_cast<uint32_t>(std::lround(fps)) : 60u;
 
+    sl.bus.set_bound_stream_id(bound_stream_id);
     sl.bus.update_writer_status(true, stream_active, out_w, out_h, fps_num, 1u, camera_name.c_str());
     sl.active_readers = sl.bus.active_reader_count();
+}
+
+uint8_t VCamExportManager::slot_vcam_tally_byte(size_t slot_idx, uint64_t now_qpc_ns) const noexcept {
+    if (slot_idx >= kSlots) return 0u;
+    const auto& sl = slots_[slot_idx];
+    if (!sl.enabled || !sl.bus.is_open()) return 0u;
+    return sl.bus.evaluate_vcam_tally_byte(now_qpc_ns, true);
 }
 
 void VCamExportManager::maybe_export_d3d11_frame(size_t slot_idx, const VideoTexture& tex,

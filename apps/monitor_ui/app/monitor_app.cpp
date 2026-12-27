@@ -13,6 +13,7 @@
 #include <lanvid/lanvid_sdk.h>
 
 #include "common/lv_diag_flight_recorder.h"
+#include "common/studio_bundle_collector.hpp"
 #include "theme/i18n.hpp"
 #include "views/monitor_view.hpp"
 #include "views/sources_view.hpp"
@@ -342,6 +343,82 @@ void MonitorApp::set_chronosync_mode(int mode, uint64_t now_ms) {
                       now_ms);
 }
 
+void MonitorApp::set_image_profile(int profile, uint64_t now_ms) {
+    state_.image_profile = std::clamp(profile, 0, 2);
+    const char* name_uk = (state_.image_profile == 0)
+                              ? "Профіль: Чиста картинка / Слабке світло (Auto 3DNR)"
+                              : (state_.image_profile == 1 ? "Профіль: Студія / Макс. різкість"
+                                                           : "Профіль: Апаратний HEVC");
+    const char* name_en = (state_.image_profile == 0)
+                              ? "Profile: Clean Picture / Low-Light (Auto 3DNR)"
+                              : (state_.image_profile == 1 ? "Profile: Studio / Max Sharpness"
+                                                           : "Profile: Hardware HEVC");
+    state_.show_toast(state_.lang == UiLang::Uk ? name_uk : name_en, now_ms);
+    lv_diag_record(0u, LV_DIAG_DOM_VIDEO_RX, LV_DIAG_EVT_LIFECYCLE,
+                   static_cast<int64_t>(state_.image_profile), 0);
+}
+
+void MonitorApp::collect_studio_diagnostics_bundle(uint64_t now_ms) {
+    namespace fs = std::filesystem;
+    fs::path dir;
+#if defined(_WIN32)
+    if (const char* up = std::getenv("USERPROFILE"); up && *up) {
+        dir = fs::path(up) / "Documents" / "LanVid Monitor";
+    }
+#else
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        dir = fs::path(home) / "Documents" / "LanVid Monitor";
+    }
+#endif
+    if (dir.empty()) dir = fs::current_path();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string out_path = (dir / "studio_bundle.lvdiag").string();
+
+    std::vector<lvm::diag::StudioPeerTarget> peers;
+    std::vector<std::string> seen_hosts;
+    auto has_host = [&](const std::string& h) {
+        return std::find(seen_hosts.begin(), seen_hosts.end(), h) != seen_hosts.end();
+    };
+    for (const auto& cam : state_.ullc_cameras) {
+        if (cam.ip.empty()) continue;
+        peers.push_back({"camera", cam.name.empty() ? "Camera" : cam.name,
+                         cam.ip, cam.lvsp_port ? cam.lvsp_port : uint16_t(5029), false});
+        if (!has_host(cam.ip)) seen_hosts.push_back(cam.ip);
+    }
+    for (const auto& src : state_.sources) {
+        if (!src.online || src.sender_ip[0] == '\0') continue;
+        const std::string ip(src.sender_ip);
+        if (!has_host(ip)) {
+            const std::string lbl = src.label[0] ? std::string(src.label) : std::string(src.source_id);
+            peers.push_back(lvm::diag::StudioPeerTarget{"lvsp_peer", lbl, ip, uint16_t(5029), false});
+            seen_hosts.push_back(ip);
+        }
+    }
+    for (const auto& ip : seen_hosts) {
+        peers.push_back({"chronoos", "ChronoOS Node", ip, uint16_t(8080), true});
+    }
+    peers.push_back({"chronoos_local", "ChronoOS Local", "127.0.0.1", uint16_t(8080), true});
+
+    const auto res = lvm::diag::collect_studio_bundle(out_path, "LanVidMonitor", peers);
+    if (res.ok) {
+        state_.studio_bundle_last_export = res.output_path;
+        state_.flight_diag_last_export = res.output_path;
+        char msg[160];
+        std::snprintf(msg, sizeof(msg),
+                      state_.lang == UiLang::Uk
+                          ? "studio_bundle.lvdiag збережено (%zu вузл.)"
+                          : "studio_bundle.lvdiag saved (%zu node(s))",
+                      res.nodes_collected);
+        state_.show_toast(msg, now_ms);
+    } else {
+        state_.show_toast(state_.lang == UiLang::Uk
+                              ? "Не вдалося зібрати studio_bundle.lvdiag"
+                              : "Failed to collect studio_bundle.lvdiag",
+                          now_ms, true);
+    }
+}
+
 void MonitorApp::export_diagnostics_file(uint64_t now_ms) {
     namespace fs = std::filesystem;
     fs::path dir;
@@ -622,39 +699,86 @@ void MonitorApp::stop_grid_tile(int idx, bool allow_lvsp_stop) {
 
 void MonitorApp::sync_monitor_tally_states() {
     uint8_t mon_tallies[LV_TALLY_MAX_STREAMS]{};
+    uint8_t vcam_tallies[LV_TALLY_MAX_STREAMS]{};
     const int si = std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1);
     const uint64_t now_ns = monotonic_now_ns();
+    const uint64_t now_qpc_ns = lvm::vcam::shm_detail::steady_now_ns();
 
     LvTallyArbShm arb_snap{};
-    const bool has_arb = (tally_arb_open_ && tally_arb_.view &&
-                          lv_tally_arb_read_snapshot(tally_arb_.view, &arb_snap));
+    bool has_arb = (tally_arb_open_ && tally_arb_.view &&
+                    lv_tally_arb_read_snapshot(tally_arb_.view, &arb_snap));
 
     for (size_t i = 0; i < kMaxGridSlots; ++i) {
-        if (!grid_slots_[i].engine && !grid_slots_[i].active_lvsp) continue;
-        // Monitor controller publishes Preview (1) for viewed/active tiles — OBS Supremacy owns PGM (2)!
-        mon_tallies[i] = uint8_t(LV_TALLY_PREVIEW);
+        const uint32_t sid = grid_slots_[i].stream_id ? uint32_t(grid_slots_[i].stream_id)
+                                                      : uint32_t(i + 1u);
+        const uint32_t arb_slot = (tally_arb_open_ && tally_arb_.view)
+                                      ? lv_tally_arb_slot_for_stream(tally_arb_.view, sid)
+                                      : uint32_t(i);
+        if (arb_slot < LV_TALLY_MAX_STREAMS) {
+            if (grid_slots_[i].engine || grid_slots_[i].active_lvsp) {
+                // Monitor controller publishes Preview (1) for viewed/active tiles — OBS Supremacy owns PGM (2)!
+                mon_tallies[arb_slot] = uint8_t(LV_TALLY_PREVIEW);
+            }
+            // CTRL_VCAM: 0=STBY, 2=External non-OBS reader PGM, 0x82=OBS-only reader (defers to CTRL_OBS if fresh)
+            const uint8_t vcam_b = vcam_mgr_.slot_vcam_tally_byte(i, now_qpc_ns);
+            if (vcam_b != 0u) {
+                vcam_tallies[arb_slot] = vcam_b;
+            }
+        }
     }
     if (tally_arb_open_ && tally_arb_.view) {
+        const uint32_t self_pid = static_cast<uint32_t>(::GetCurrentProcessId());
         lv_tally_arb_write_controller(tally_arb_.view, uint32_t(LV_TALLY_CTRL_MONITOR),
-                                      ++tally_arb_epoch_, now_ns,
-                                      static_cast<uint32_t>(::GetCurrentProcessId()),
-                                      mon_tallies);
-        (void)lv_tally_arb_read_snapshot(tally_arb_.view, &arb_snap);
+                                      ++tally_arb_epoch_, now_ns, self_pid, mon_tallies);
+        lv_tally_arb_write_controller(tally_arb_.view, uint32_t(LV_TALLY_CTRL_VCAM),
+                                      ++tally_arb_epoch_, now_ns, self_pid, vcam_tallies);
+        has_arb = (lv_tally_arb_read_snapshot(tally_arb_.view, &arb_snap) != 0);
     }
 
     if (ullc_engine_) {
-        const uint8_t eff = has_arb ? lv_tally_arb_resolve_stream(&arb_snap, 0u, now_ns)
+        const uint32_t sid0 = ullc_stream_id_ ? uint32_t(ullc_stream_id_) : 1u;
+        const uint32_t slot0 = (tally_arb_open_ && tally_arb_.view)
+                                   ? lv_tally_arb_slot_for_stream(tally_arb_.view, sid0)
+                                   : 0u;
+        const uint8_t eff = has_arb ? lv_tally_arb_resolve_stream(&arb_snap, slot0, now_ns)
                                     : uint8_t(LV_TALLY_PREVIEW);
-        ullc_engine_->set_obs_tally_state(eff >= 2u ? 2u : 1u);
+        ullc_engine_->set_obs_tally_state(eff);
     }
     for (size_t i = 0; i < kMaxGridSlots; ++i) {
+        const uint32_t sid = grid_slots_[i].stream_id ? uint32_t(grid_slots_[i].stream_id)
+                                                      : uint32_t(i + 1u);
+        const uint32_t arb_slot = (tally_arb_open_ && tally_arb_.view)
+                                      ? lv_tally_arb_slot_for_stream(tally_arb_.view, sid)
+                                      : uint32_t(i);
+        const uint8_t resolved = has_arb ? lv_tally_arb_resolve_stream(&arb_snap, arb_slot, now_ns)
+                                         : uint8_t(LV_TALLY_PREVIEW);
+
+        // Relay resolved 3-state Tally via LVSP :5006 symmetric media-socket return when LVSP slot is active
+        if (grid_slots_[i].active_lvsp && !grid_slots_[i].lvsp_source_id.empty()) {
+            (void)monitor_.set_source_tally(grid_slots_[i].lvsp_source_id, resolved,
+                                            static_cast<uint32_t>(tally_arb_epoch_));
+        }
+
+        // Relay resolved 3-state Tally via TCP 0x5E (LVSP_TALLY_UPDATE) on state transition
+        const uint8_t prev_tile_tally = state_.grid_tiles[i].tally_state;
+        state_.grid_tiles[i].tally_state = resolved;
+        if (prev_tile_tally != resolved && !grid_slots_[i].ip.empty() && grid_slots_[i].stream_id != 0u) {
+            LV_UllcTallyUpdateCmd tcmd{};
+            tcmd.stream_id = grid_slots_[i].stream_id;
+            tcmd.slot_idx = static_cast<uint8_t>(i);
+            tcmd.tally_state = resolved;
+            tcmd.lease_epoch = static_cast<uint32_t>(tally_arb_epoch_);
+            const std::string cam_ip = grid_slots_[i].ip;
+            const uint16_t cam_port = grid_slots_[i].lvsp_port ? grid_slots_[i].lvsp_port : uint16_t(5029);
+            enqueue_async_task([cam_ip, cam_port, tcmd]() {
+                (void)lv_ullc_pc_client_send_tally_update_direct(cam_ip.c_str(), cam_port, &tcmd, 250);
+            });
+        }
+
         if (!grid_slots_[i].engine) continue;
         const bool is_solo_focus = (state_.view_mode == MonitorViewMode::Solo && !ullc_engine_ && int(i) == si);
         const bool is_vcam_live  = (vcam_mgr_.slot_status(i).active_readers > 0u);
-        const uint8_t resolved = has_arb ? lv_tally_arb_resolve_stream(&arb_snap, uint32_t(i), now_ns)
-                                         : uint8_t(LV_TALLY_PREVIEW);
-        const uint8_t desired = (resolved >= 2u || is_solo_focus || is_vcam_live) ? 2u : 1u;
-        grid_slots_[i].engine->set_obs_tally_state(desired);
+        grid_slots_[i].engine->set_obs_tally_state(resolved);
 
         // If tile_preview_mode needs to flip (3x3 tile <-> Solo / VCam full-res), restart receiver asynchronously
         const bool want_preview = (!is_solo_focus && !is_vcam_live && is_grid_view_mode(state_.view_mode));
@@ -1812,9 +1936,11 @@ void MonitorApp::assign_camera_to_slot(const std::string& cam_key, int target_sl
         else if (state_.solo_tile_index == target_slot) state_.solo_tile_index = src_idx;
 
         vcam_mgr_.sync_slot_metadata(src, grid_tex_[src].has_frame(), grid_tex_[src].width(),
-                                     grid_tex_[src].height(), 60.0f, grid_slots_[src].name);
+                                     grid_tex_[src].height(), 60.0f, grid_slots_[src].name,
+                                     grid_slots_[src].stream_id);
         vcam_mgr_.sync_slot_metadata(dst, grid_tex_[dst].has_frame(), grid_tex_[dst].width(),
-                                     grid_tex_[dst].height(), 60.0f, grid_slots_[dst].name);
+                                     grid_tex_[dst].height(), 60.0f, grid_slots_[dst].name,
+                                     grid_slots_[dst].stream_id);
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
         sync_monitor_tally_states();
 #endif
@@ -2882,7 +3008,7 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
 
             // Synchronize Virtual Camera metadata & capture status for slot `qi`
             vcam_mgr_.sync_slot_metadata(qi, gt.assigned && gt.has_frame, gt.width, gt.height,
-                                         gt.fps > 1.0f ? gt.fps : 60.0f, gt.name);
+                                         gt.fps > 1.0f ? gt.fps : 60.0f, gt.name, gt.stream_id);
             const auto vst      = vcam_mgr_.slot_status(qi);
             gt.vcam_enabled     = vst.enabled;
             gt.vcam_readers     = vst.active_readers;
@@ -3445,8 +3571,14 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
                                   : (state_.lang == UiLang::Uk ? "Діагностику вимкнено" : "Diagnostics disabled"),
                               now_ms);
         };
+        tcbs.on_image_profile_changed = [&](int prof) {
+            set_image_profile(prof, now_ms);
+        };
         tcbs.on_diag_export = [&]() {
             export_diagnostics_file(now_ms);
+        };
+        tcbs.on_collect_studio_bundle = [&]() {
+            collect_studio_diagnostics_bundle(now_ms);
         };
         render_telemetry_view(state_, pal, fonts_, tcbs);
     }

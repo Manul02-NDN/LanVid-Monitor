@@ -60,7 +60,11 @@ public:
                             int width,
                             int height,
                             float fps,
-                            const std::string& camera_name);
+                            const std::string& camera_name,
+                            uint32_t bound_stream_id = 0u);
+
+    // Evaluates `vcam_readers[0..3]` for CTRL_VCAM tally arbitration (0=STBY, 2=External PGM, 0x82=OBS-only).
+    uint8_t slot_vcam_tally_byte(size_t slot_idx, uint64_t now_qpc_ns = 0ull) const noexcept;
 
     // Exports a newly arrived GPU texture frame (only executes GPU CS + async staging if enabled && active_readers > 0).
     // ARCH-02B V3-06: propagates horizon-aligned `capture_ts_ns` (`capture_qpc_ns`) into VCam SHM.

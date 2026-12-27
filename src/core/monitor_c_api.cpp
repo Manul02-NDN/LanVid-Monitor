@@ -274,6 +274,12 @@ int lvm_set_audio_mute(LvmMonitorHandle* handle, int muted) {
     return int(handle->engine->set_audio_mute(muted != 0));
 }
 
+int lvm_set_source_tally(LvmMonitorHandle* handle, const char* source_id,
+                         uint8_t tally_state, uint32_t lease_epoch, uint8_t flags) {
+    if (!handle || !handle->engine || !source_id) return LVM_ERR_INVALID_ARG;
+    return int(handle->engine->set_source_tally(source_id, tally_state, lease_epoch, flags));
+}
+
 void lvm_set_event_callback(LvmMonitorHandle* handle, LvmEventCallback cb, void* user_data) {
     if (handle && handle->engine) handle->engine->set_event_callback(cb, user_data);
 }

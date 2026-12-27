@@ -135,7 +135,9 @@ private:
     void drain_async_completions(uint64_t now_ms);
     void publish_chronosync_mode_to_shm();
     void set_chronosync_mode(int mode, uint64_t now_ms);
+    void set_image_profile(int profile, uint64_t now_ms);
     void export_diagnostics_file(uint64_t now_ms);
+    void collect_studio_diagnostics_bundle(uint64_t now_ms);
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);

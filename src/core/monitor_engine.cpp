@@ -635,6 +635,13 @@ LvmErrorCode MonitorEngine::set_audio_mute(bool muted) {
     return LVM_OK;
 }
 
+LvmErrorCode MonitorEngine::set_source_tally(const std::string& source_id, uint8_t tally_state,
+                                             uint32_t lease_epoch, uint8_t flags) {
+    std::lock_guard<std::mutex> blk(backend_mu_);
+    if (!backend_) return LVM_ERR_NOT_RUNNING;
+    return backend_->set_source_tally(source_id, tally_state, lease_epoch, flags);
+}
+
 void MonitorEngine::set_event_callback(LvmEventCallback cb, void* user_data) {
     events_.set_callback(cb, user_data);
 }

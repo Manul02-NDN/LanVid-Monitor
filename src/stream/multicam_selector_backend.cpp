@@ -1570,6 +1570,98 @@ void MultiCamSelectorBackend::set_audio_volume(float volume) {
     if (rx_) lv_receiver_set_volume(rx_, audio_volume_);
 }
 
+LvmErrorCode MultiCamSelectorBackend::set_source_tally(const std::string& source_id,
+                                                       uint8_t tally_state,
+                                                       uint32_t lease_epoch,
+                                                       uint8_t flags) {
+    if (!running_.load(std::memory_order_acquire)) return LVM_ERR_NOT_RUNNING;
+    int idx = -1;
+    if (source_id.rfind("slot:", 0) == 0) {
+        idx = std::atoi(source_id.c_str() + 5);
+    }
+    if (idx < 0 || size_t(idx) >= kMaxDemuxSlots) return LVM_ERR_INVALID_ARG;
+
+    uint32_t ip_be = 0;
+    uint16_t port = 0;
+    uint16_t sid = 0;
+    uint32_t cam_id = 0;
+    std::string label;
+    {
+        std::lock_guard<std::mutex> lk(slots_mu_);
+        auto& s = slots_[size_t(idx)];
+        if (!s.bound || s.ip_be == 0u || s.port == 0u) return LVM_ERR_NOT_FOUND;
+        s.tally = (tally_state <= 2u) ? tally_state : 0u;
+        ip_be = s.ip_be;
+        port = s.port;
+        sid = s.stream_id;
+        cam_id = s.camera_id ? s.camera_id : uint32_t(sid ? sid : (idx + 1));
+        label = s.label;
+    }
+
+    const int64_t raw_sock = demux_sock_.load(std::memory_order_acquire);
+    if (raw_sock < 0) return LVM_ERR_NOT_RUNNING;
+
+    // Build LVSP v1 PacketHeader (28 B) + TallyStatePayload v2 (40 B) = 68 B
+    auto put_le16 = [](uint8_t* p, uint16_t v) {
+        p[0] = uint8_t(v & 0xFFu);
+        p[1] = uint8_t((v >> 8u) & 0xFFu);
+    };
+    auto put_le32 = [](uint8_t* p, uint32_t v) {
+        p[0] = uint8_t(v & 0xFFu);
+        p[1] = uint8_t((v >> 8u) & 0xFFu);
+        p[2] = uint8_t((v >> 16u) & 0xFFu);
+        p[3] = uint8_t((v >> 24u) & 0xFFu);
+    };
+
+    uint8_t dgram[28 + 40]{};
+    // Header
+    dgram[0] = 0x4Cu;  // 'L'
+    dgram[1] = 0x56u;  // 'V'
+    dgram[2] = uint8_t((1u << 4u) | 0x0Bu);  // version=1, type=kTallyState (0xB)
+    dgram[3] = 0x01u;                        // kFlagHasCrc
+    put_le32(dgram + 4, lease_epoch);
+    put_le32(dgram + 8, static_cast<uint32_t>(lv_diag_mono_ns() / 1000ull));
+    put_le16(dgram + 12, 0u);
+    const uint16_t wire_ts = (sid > 0u && sid <= 127u)
+                                 ? uint16_t(0x8000u | ((sid & 0x7Fu) << 8u))
+                                 : 0u;
+    put_le16(dgram + 14, wire_ts);
+    put_le16(dgram + 16, 0u);
+    put_le16(dgram + 18, 1u);
+    put_le16(dgram + 20, 40u);
+    put_le16(dgram + 22, uint16_t(lease_epoch & 0xFFFFu));
+
+    // Payload (TallyStatePayload v2)
+    uint8_t* pl = dgram + 28;
+    put_le32(pl + 0, cam_id);
+    pl[4] = (tally_state <= 2u) ? tally_state : 0u;
+    pl[5] = flags;
+    pl[6] = 255u;
+    pl[7] = 0u;
+    put_le32(pl + 8, lease_epoch);
+    put_le16(pl + 12, sid);
+    pl[14] = uint8_t(idx);
+    pl[15] = 2u;  // v2_ver = 2
+    if (!label.empty()) {
+        std::snprintf(reinterpret_cast<char*>(pl + 16), 24, "%s", label.c_str());
+    }
+
+    uint32_t crc = crc32c_update(0u, dgram, 24u);
+    crc = crc32c_update(crc, pl, 40u);
+    put_le32(dgram + 24, crc);
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = ip_be;
+    dst.sin_port = htons(port);
+    for (int r = 0; r < 3; ++r) {
+        (void)::sendto(static_cast<NativeSock>(raw_sock),
+                       reinterpret_cast<const char*>(dgram), int(sizeof(dgram)), 0,
+                       reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    }
+    return LVM_OK;
+}
+
 int MultiCamSelectorBackend::pop_audio_pcm16(int16_t* stereo_out, int num_frames) {
     if (!stereo_out || num_frames <= 0 || !running_.load(std::memory_order_acquire)) return 0;
     std::lock_guard<std::mutex> rlk(rx_mu_);

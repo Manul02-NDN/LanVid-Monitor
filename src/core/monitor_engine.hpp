@@ -68,6 +68,8 @@ public:
     LvmErrorCode set_audio_enabled(bool enabled);
     LvmErrorCode set_audio_volume(float volume);
     LvmErrorCode set_audio_mute(bool muted);
+    LvmErrorCode set_source_tally(const std::string& source_id, uint8_t tally_state,
+                                  uint32_t lease_epoch, uint8_t flags = 0u);
 
     void set_event_callback(LvmEventCallback cb, void* user_data);
     int poll_event(LvmEvent& out_event);

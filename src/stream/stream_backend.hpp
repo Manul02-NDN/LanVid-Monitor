@@ -82,6 +82,12 @@ public:
     }
     virtual void release_source_frame(const std::string& /*source_id*/, LvmFrameLease /*lease*/) {}
 
+    // Symmetric Media-Socket Return 3-state Tally (kTallyState v2 directly from bound media UDP socket).
+    virtual LvmErrorCode set_source_tally(const std::string& /*source_id*/, uint8_t /*tally_state*/,
+                                          uint32_t /*lease_epoch*/, uint8_t /*flags*/ = 0u) {
+        return LVM_ERR_UNSUPPORTED;
+    }
+
     virtual BackendTelemetry collect_telemetry() const = 0;
 };
 

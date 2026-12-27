@@ -89,6 +89,8 @@ LVM_API int lvm_set_audio_device(LvmMonitorHandle* handle, const char* device_id
 LVM_API int lvm_set_audio_enabled(LvmMonitorHandle* handle, int enabled);
 LVM_API int lvm_set_audio_volume(LvmMonitorHandle* handle, float volume);
 LVM_API int lvm_set_audio_mute(LvmMonitorHandle* handle, int muted);
+LVM_API int lvm_set_source_tally(LvmMonitorHandle* handle, const char* source_id,
+                                 uint8_t tally_state, uint32_t lease_epoch, uint8_t flags);
 
 /* ---- Events & Telemetry ---- */
 LVM_API void lvm_set_event_callback(LvmMonitorHandle* handle, LvmEventCallback cb, void* user_data);
