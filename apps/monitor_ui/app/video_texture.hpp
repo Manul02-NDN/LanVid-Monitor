@@ -51,8 +51,10 @@ public:
 
 #if defined(LVM_HAS_ULLC_D3D11)
     // Zero-copy D3D11 shared-handle acquire for ULLC v12.2 8-slot KMT ring (OpenSharedResource).
+    // When `target_capture_qpc_ns != 0`, uses ChronoSync `acquire_shared_frame_for_horizon`.
     bool update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverEngine& ullc_eng,
-                           ullc::UllcSharedGpuSlot* out_slot = nullptr);
+                           ullc::UllcSharedGpuSlot* out_slot = nullptr,
+                           uint64_t target_capture_qpc_ns = 0ull);
 #endif
 #endif
 

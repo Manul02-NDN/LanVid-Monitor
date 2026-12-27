@@ -13,7 +13,11 @@
 
 #include <lanvid/lanvid.hpp>
 
+#include "common/lv_tally_arb_shm.h"
 #include "lanvid_monitor/monitor_engine.hpp"
+#include "stream/frame_mailbox.hpp"
+#include "stream/multicam_selector_backend.hpp"
+#include "stream/playout_queue.hpp"
 #include "vcam/vcam_color.hpp"
 #include "vcam/vcam_registry.hpp"
 #include "vcam/vcam_shm.hpp"
@@ -25,6 +29,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <objbase.h>
 #include <dshow.h>
@@ -586,6 +592,161 @@ void test_win32_directshow_virtual_camera_e2e() {
 }
 #endif
 
+// ARCH-02B: 9-stream same-IP LVSP stream_id SPSC demux without slot hijack across >300 ms silence
+void test_arch02b_9stream_same_ip_stream_id_spsc_no_hijack() {
+#if defined(_WIN32)
+    WSADATA wd{};
+    WSAStartup(MAKEWORD(2, 2), &wd);
+
+    lvm::FrameMailbox mb;
+    lvm::MultiCamSelectorBackend backend;
+    LvmConfig cfg = lvm::Monitor::default_config();
+    cfg.allow_ephemeral_port = 1;
+    cfg.video_port = 0;
+    cfg.tally_port = 0;
+    cfg.enable_tally = 0;
+    cfg.enable_discovery = 0;
+    cfg.enable_mdns = 0;
+    cfg.enable_audio_output = 0;
+    cfg.max_slots = 16;
+
+    CHECK(backend.start(cfg, &mb, nullptr) == LVM_OK);
+    const uint16_t port = backend.bound_video_port();
+    CHECK(port != 0);
+
+    SOCKET tx = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(tx != INVALID_SOCKET);
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    auto send_lvsp_pkt = [&](uint16_t sid, uint32_t frame_id) {
+        uint8_t pkt[48]{};
+        pkt[0] = 0x4Cu;  // 'L'
+        pkt[1] = 0x56u;  // 'V'
+        pkt[2] = uint8_t((1u << 4) | 0x1u);  // v1 | VideoData
+        pkt[3] = 0x00u;  // DCT
+        pkt[4] = uint8_t(frame_id & 0xFFu);
+        pkt[5] = uint8_t((frame_id >> 8) & 0xFFu);
+        // Wire stream_id encoded in bytes 14..15: bit15=1, bits[14:8]=sid
+        const uint16_t raw_ts = uint16_t(0x8000u | ((sid & 0x7Fu) << 8u) | 1u);
+        pkt[14] = uint8_t(raw_ts & 0xFFu);
+        pkt[15] = uint8_t((raw_ts >> 8) & 0xFFu);
+        // Slice header w=320, h=180 at offset 28
+        pkt[28] = uint8_t(320 & 0xFFu);
+        pkt[29] = uint8_t((320 >> 8) & 0xFFu);
+        pkt[30] = uint8_t(180 & 0xFFu);
+        pkt[31] = uint8_t((180 >> 8) & 0xFFu);
+        ::sendto(tx, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    };
+
+    // Send 9 streams with stream_id 1..9 from the EXACT SAME IP and SAME UDP source port!
+    for (uint32_t f = 1; f <= 3; ++f) {
+        for (uint16_t sid = 1; sid <= 9; ++sid) {
+            send_lvsp_pkt(sid, f);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    CHECK(wait_until([&]() { return backend.query_sources().size() == 9u; }, 1500));
+    CHECK(backend.select_source("slot:0") == LVM_OK);
+
+    // Pause stream 1 for > 380 ms while streams 2..9 continue from the same IP; call service() repeatedly
+    for (int step = 0; step < 20; ++step) {
+        for (uint16_t sid = 2; sid <= 9; ++sid) {
+            send_lvsp_pkt(sid, uint32_t(10 + step));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const uint64_t now_us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        backend.service(now_us);
+    }
+
+    // All 9 slots MUST still be bound and distinct (ZERO slot hijack / merge!)
+    const auto srcs_after = backend.query_sources();
+    CHECK(srcs_after.size() == 9u);
+
+    ::closesocket(tx);
+    backend.stop();
+    std::printf("[ok] test_arch02b_9stream_same_ip_stream_id_spsc_no_hijack passed (9/9 distinct slots, 0 hijacks)\n");
+#endif
+}
+
+// ARCH-02B: FramePlayoutQueue smooth tracking without instant `excess < 0` sawtooth snap
+void test_arch02b_playout_queue_smooth_no_sawtooth() {
+    lvm::FrameMailbox mb;
+    lvm::FramePlayoutQueue pq;
+    pq.start(&mb, nullptr, 33, true);
+
+    std::vector<uint8_t> frame(16 * 16 * 4, 0x80u);
+    lvm::FrameMeta meta{};
+    meta.width = 16;
+    meta.height = 16;
+    meta.src_stride = 16 * 4;
+    meta.src_format = LVM_PIXEL_BGRA8888;
+    meta.dst_format = LVM_PIXEL_BGRA8888;
+
+    // Anchor at arrival=1,000,000 us, media_ts=100,000 us -> offset = +900,000 us
+    meta.timestamp_us = 100'000u;
+    pq.push("slot:0", frame.data(), meta, 1'000'000ull);
+    const int64_t off0 = pq.clock_offset_us();
+    CHECK(off0 == 900'000);
+
+    // Next frame arrives 16,667 us later in media_ts, but 20,000 us EARLIER in arrival (excess = -20,000 us!)
+    meta.timestamp_us = 116'667u;
+    pq.push("slot:0", frame.data(), meta, 996'667ull);
+    const int64_t off1 = pq.clock_offset_us();
+
+    // Must NOT snap immediately to 880,000! Slew must be smoothly clamped (|off1 - off0| <= 50 us).
+    const int64_t delta = off1 - off0;
+    CHECK(delta < 0);
+    CHECK(delta >= -50);
+
+    pq.stop();
+    std::printf("[ok] test_arch02b_playout_queue_smooth_no_sawtooth passed (slew delta=%lld us, no -20000 us snap)\n",
+                static_cast<long long>(delta));
+}
+
+// ARCH-02B: LanVidTallyArb_v1 OBS Supremacy & 1500 ms freshness gate
+void test_arch02b_tally_arb_obs_supremacy() {
+    LvTallyArbShm shm{};
+    shm.magic = LV_TALLY_ARB_MAGIC;
+    shm.version = LV_TALLY_ARB_VERSION;
+    shm.struct_size = static_cast<uint32_t>(sizeof(LvTallyArbShm));
+    shm.seq = 2ull;
+
+    const uint64_t t0 = 10'000'000'000ull;  // 10 s
+    uint8_t obs_t[LV_TALLY_MAX_STREAMS]{};
+    uint8_t mon_t[LV_TALLY_MAX_STREAMS]{};
+    uint8_t icm_t[LV_TALLY_MAX_STREAMS]{};
+
+    obs_t[0] = LV_TALLY_PROGRAM;  // Cam 1 on OBS PGM
+    obs_t[1] = LV_TALLY_STANDBY;  // Cam 2 Standby in OBS
+    mon_t[0] = LV_TALLY_PREVIEW;
+    mon_t[1] = LV_TALLY_PROGRAM;  // Monitor tries PGM on Cam 2 (must be capped to PVW while OBS fresh!)
+    icm_t[0] = LV_TALLY_STANDBY;  // Intercom sends Standby on Cam 1 (must NOT clobber OBS PGM!)
+
+    lv_tally_arb_write_controller(&shm, LV_TALLY_CTRL_OBS, 1, t0, 100, obs_t);
+    lv_tally_arb_write_controller(&shm, LV_TALLY_CTRL_MONITOR, 1, t0, 200, mon_t);
+    lv_tally_arb_write_controller(&shm, LV_TALLY_CTRL_INTERCOM, 1, t0, 300, icm_t);
+
+    LvTallyArbShm snap{};
+    CHECK(lv_tally_arb_read_snapshot(&shm, &snap) == 1);
+    // OBS fresh (+500 ms): Cam 1 stays PGM(2), Cam 2 capped at PVW(1)
+    CHECK(lv_tally_arb_resolve_stream(&snap, 0, t0 + 500'000'000ull) == LV_TALLY_PROGRAM);
+    CHECK(lv_tally_arb_resolve_stream(&snap, 1, t0 + 500'000'000ull) == LV_TALLY_PREVIEW);
+
+    // OBS goes stale (+1600 ms > 1500 ms), Monitor refreshed at +1200 ms -> Monitor PGM(2) takes over Cam 2!
+    lv_tally_arb_write_controller(&shm, LV_TALLY_CTRL_MONITOR, 2, t0 + 1'200'000'000ull, 200, mon_t);
+    CHECK(lv_tally_arb_read_snapshot(&shm, &snap) == 1);
+    CHECK(lv_tally_arb_resolve_stream(&snap, 1, t0 + 1'600'000'000ull) == LV_TALLY_PROGRAM);
+
+    std::printf("[ok] test_arch02b_tally_arb_obs_supremacy passed\n");
+}
+
 }  // namespace
 
 int main() {
@@ -594,6 +755,9 @@ int main() {
 #if defined(_WIN32)
     test_win32_directshow_virtual_camera_e2e();
 #endif
+    test_arch02b_9stream_same_ip_stream_id_spsc_no_hijack();
+    test_arch02b_playout_queue_smooth_no_sawtooth();
+    test_arch02b_tally_arb_obs_supremacy();
     if (g_failures != 0) {
         std::fprintf(stderr, "FAILED: %d check(s) failed\n", g_failures);
         return 1;

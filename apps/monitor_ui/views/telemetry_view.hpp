@@ -18,6 +18,9 @@ struct TelemetryViewCallbacks {
     std::function<void(LvmConcealmentMode)> on_concealment_changed;
     std::function<void(const LvmConfig&)> on_restart_with_config;
     std::function<void()> on_save_config;
+    std::function<void(int)> on_chronosync_mode_changed;
+    std::function<void(bool)> on_diag_toggle;
+    std::function<void()> on_diag_export;
 };
 
 void render_telemetry_view(AppState& state, const StudioPalette& pal, const StudioFonts& fonts,

@@ -12,6 +12,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -21,6 +22,7 @@
 
 #include <lanvid/lanvid_sdk.h>
 
+#include "common/lv_chronosync_shm.h"
 #include "stream/frame_integrity.hpp"
 #include "stream/playout_queue.hpp"
 #include "stream/stream_backend.hpp"
@@ -84,6 +86,7 @@ private:
         bool bound = false;
         uint32_t ip_be = 0;
         uint16_t port = 0;
+        uint16_t stream_id = 0;
         std::string sender_ip;
         std::string pinned_ip;
         std::string label;
@@ -106,10 +109,70 @@ private:
         double fps = 0.0;
     };
 
+    // Wait-free in-process SPSC packet ring decoupling `demux_loop` from `LvReceiverHandle` loopback I/O.
+    struct SpscPacketSlot {
+        uint16_t len = 0;
+        uint16_t dst_port = 0;
+        uint8_t  data[1536]{};
+    };
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
+    struct SpscPacketRing {
+        static constexpr uint32_t kCapacity = 256u;
+        static constexpr uint32_t kMask     = kCapacity - 1u;
+
+        bool push(const uint8_t* pkt, uint16_t len, uint16_t dst_port) noexcept {
+            if (!pkt || len == 0u || len > sizeof(SpscPacketSlot::data)) return false;
+            const uint32_t h = head.load(std::memory_order_relaxed);
+            const uint32_t t = tail.load(std::memory_order_acquire);
+            if ((h - t) >= kCapacity) {
+                dropped.fetch_add(1u, std::memory_order_relaxed);
+                return false;
+            }
+            auto& slot = slots[h & kMask];
+            slot.len = len;
+            slot.dst_port = dst_port;
+            std::memcpy(slot.data, pkt, len);
+            head.store(h + 1u, std::memory_order_release);
+            return true;
+        }
+
+        bool pop(SpscPacketSlot& out) noexcept {
+            const uint32_t t = tail.load(std::memory_order_relaxed);
+            const uint32_t h = head.load(std::memory_order_acquire);
+            if (t == h) return false;
+            const auto& slot = slots[t & kMask];
+            out.len = slot.len;
+            out.dst_port = slot.dst_port;
+            std::memcpy(out.data, slot.data, slot.len);
+            tail.store(t + 1u, std::memory_order_release);
+            return true;
+        }
+
+        alignas(64) std::atomic<uint32_t> head{0u};
+        alignas(64) std::atomic<uint32_t> tail{0u};
+        std::atomic<uint64_t> dropped{0u};
+        std::array<SpscPacketSlot, kCapacity> slots{};
+    };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
     static int parse_slot_index(const std::string& source_id);
-    static uint64_t make_ep_key(uint32_t ip_be, uint16_t port) noexcept {
-        return (uint64_t(ip_be) << 16) | uint64_t(port);
+    static uint16_t extract_lvsp_stream_id(const uint8_t* pkt, size_t len) noexcept {
+        if (!pkt || len < 28u) return 0u;
+        const uint16_t raw_ts = uint16_t(pkt[14]) | (uint16_t(pkt[15]) << 8u);
+        return (raw_ts & 0x8000u) ? uint16_t((raw_ts >> 8u) & 0x7Fu) : 0u;
     }
+    static uint64_t make_ep_key(uint32_t ip_be, uint16_t port, uint16_t stream_id = 0u) noexcept {
+        if (stream_id != 0u) {
+            return (uint64_t(ip_be) << 17u) | (1ull << 16u) | uint64_t(stream_id);
+        }
+        return (uint64_t(ip_be) << 17u) | uint64_t(port);
+    }
+    static int compute_decode_threads(bool is_selected, bool multiview_active) noexcept;
     static void video_cb_trampoline(const LV_VideoFrameView* frame, void* ud);
     static void audio_cb_trampoline(const LV_AudioChunkView* audio, void* ud);
     static void aux_video_cb_trampoline(const LV_VideoFrameView* frame, void* ud);
@@ -123,8 +186,9 @@ private:
     void on_remote_config_sync(const LV_VideoConfigSync& cfg);
 
     void demux_loop();
-    int match_or_assign_slot_locked(uint32_t ip_be, uint16_t port, uint64_t now_us,
-                                    bool& rebound_selected);
+    void dispatch_loop();
+    int match_or_assign_slot_locked(uint32_t ip_be, uint16_t port, uint16_t stream_id,
+                                    uint64_t now_us, bool& rebound_selected);
     bool restart_internal_receiver_locked();
     void sync_aux_decoders(uint64_t now_us);
     void stop_aux_decoder_locked(size_t slot_idx);
@@ -159,6 +223,8 @@ private:
 
     std::atomic<int> selected_slot_{-1};
     std::atomic<uint64_t> selected_ep_key_{0};
+    std::atomic<uint32_t> selected_dst_ip_{0};
+    std::atomic<uint16_t> selected_dst_port_{0};
     std::atomic<uint64_t> selected_gen_{0};
     std::atomic<bool> pending_rx_reset_{false};
 
@@ -173,14 +239,25 @@ private:
     std::array<FrameMailbox, kMaxDemuxSlots> slot_mailboxes_{};
     std::array<std::atomic<float>, kMaxDemuxSlots> slot_audio_peak_dbfs_{};
     std::array<std::atomic<uint64_t>, kMaxDemuxSlots> aux_ep_keys_{};
+    std::array<std::atomic<uint32_t>, kMaxDemuxSlots> aux_dst_ips_{};
+    std::array<std::atomic<uint16_t>, kMaxDemuxSlots> aux_dst_ports_{};
     std::array<std::atomic<uint16_t>, kMaxDemuxSlots> aux_loopback_ports_{};
     std::array<std::unique_ptr<AuxDecoderSlot>, kMaxDemuxSlots> aux_decoders_{};
+    std::array<std::unique_ptr<SpscPacketRing>, kMaxDemuxSlots> spsc_rings_{};
+    std::unique_ptr<SpscPacketRing> selected_spsc_;
+    std::mutex dispatch_wake_mu_;
+    std::condition_variable dispatch_wake_cv_;
+    std::atomic<bool> dispatch_has_work_{false};
+
+    LvChronoSyncHandle chronosync_{};
+    bool chronosync_open_ = false;
 
     uint64_t silence_late_baseline_ = 0;
     uint64_t last_epoch_reset_us_ = 0;
     bool tracking_silence_ = false;
 
     std::thread demux_thread_;
+    std::thread dispatch_thread_;
 };
 
 }  // namespace lvm

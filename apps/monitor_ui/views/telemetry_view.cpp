@@ -374,6 +374,39 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
             }
         }
         if (state.ullc_active) ImGui::EndDisabled();
+
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+
+        // 6. ChronoSync Playout Horizon Mode (Genlock Studio Sync <-> Ultra-Low Solo)
+        {
+            char cs_sub[160];
+            if (state.chronosync_mode == 0) {
+                std::snprintf(cs_sub, sizeof(cs_sub),
+                              state.lang == UiLang::Uk
+                                  ? "Вирівнює 3x3 та VCam 1..9 на спільний горизонт (%.1f мс)"
+                                  : "Aligns 3x3 & VCam 1..9 to shared group horizon (%.1f ms)",
+                              double(state.chronosync_horizon_ms));
+            } else {
+                std::snprintf(cs_sub, sizeof(cs_sub), "%s",
+                              state.lang == UiLang::Uk
+                                  ? "0 мс додаткової затримки (миттєвий вивід для Solo)"
+                                  : "0 ms extra horizon (instant Solo playout)");
+            }
+            draw_setting_row_header(
+                state.lang == UiLang::Uk ? "ChronoSync Playout" : "ChronoSync Playout",
+                cs_sub, pal, fonts);
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            int csmode = (state.chronosync_mode == 0) ? 0 : 1;
+            const char* cs_opts[2] = {
+                "Genlock Studio Sync",
+                "Ultra-Low Solo",
+            };
+            if (studio_segmented("##set_chronosync_mode", cs_opts, 2, &csmode, pal, 28.0f)) {
+                if (cbs.on_chronosync_mode_changed) cbs.on_chronosync_mode_changed(csmode);
+            }
+        }
     }
     end_studio_card();
     ImGui::EndGroup();
@@ -533,6 +566,48 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
                            state.auto_save_config)) {
                 state.auto_save_config = !state.auto_save_config;
                 if (state.auto_save_config && cbs.on_save_config) cbs.on_save_config();
+            }
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+
+        // 6. Sovereign Diagnostics Flight Recorder (.lvdiag)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(pal.text_primary, "%s",
+                               state.lang == UiLang::Uk ? "Діагностика (Flight Recorder)"
+                                                        : "Diagnostics (Flight Recorder)");
+            ImGui::SameLine(0.0f, 8.0f);
+            char diag_badge[64];
+            if (state.flight_diag_enabled) {
+                std::snprintf(diag_badge, sizeof(diag_badge),
+                              state.lang == UiLang::Uk ? "Активно (%llu)" : "Active (%llu)",
+                              static_cast<unsigned long long>(state.flight_diag_events));
+            } else {
+                std::snprintf(diag_badge, sizeof(diag_badge), "%s",
+                              state.lang == UiLang::Uk ? "Вимкнено" : "Disabled");
+            }
+            studio_badge(diag_badge,
+                         state.flight_diag_enabled ? pal.accent_green_bg : pal.bg_inset,
+                         state.flight_diag_enabled ? pal.accent_green : pal.text_muted,
+                         fonts, &pal.border);
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+            if (toggle_row("##tog_flight_diag",
+                           state.lang == UiLang::Uk ? "Запис телеметрії Flight Recorder"
+                                                    : "Record Flight Recorder telemetry",
+                           state.flight_diag_enabled)) {
+                if (cbs.on_diag_toggle) cbs.on_diag_toggle(!state.flight_diag_enabled);
+            }
+            ImGui::Dummy(ImVec2(0.0f, 6.0f));
+            if (studio_secondary_button(
+                    "##btn_export_lvdiag",
+                    state.lang == UiLang::Uk ? "Експортувати діагностику (.lvdiag)"
+                                             : "Export Diagnostics (.lvdiag)",
+                    pal, 30.0f)) {
+                if (cbs.on_diag_export) cbs.on_diag_export();
             }
         }
     }

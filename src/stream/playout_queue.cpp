@@ -89,7 +89,24 @@ void FramePlayoutQueue::set_delay(uint32_t delay_ms, bool fixed_mode) {
     }
 
     // Reschedule already-queued frames immediately so live toggles take effect without lag!
-    const int64_t delay_us = int64_t(std::llround(effective_delay_ms_ * 1000.0));
+    const double horizon_ms = chronosync_enabled_ ? (double(chronosync_horizon_ns_) / 1e6) : 0.0;
+    const double eff_ms = std::max(effective_delay_ms_, horizon_ms);
+    const int64_t delay_us = int64_t(std::llround(eff_ms * 1000.0));
+    for (auto& qf : queue_) {
+        qf.due_us = uint64_t(std::max<int64_t>(0, int64_t(qf.scheduled_base_us) + delay_us));
+    }
+    cv_.notify_all();
+}
+
+void FramePlayoutQueue::set_chronosync_horizon(uint64_t horizon_ns, bool enabled,
+                                               int64_t minrtt_offset_ns) {
+    std::lock_guard<std::mutex> lk(mu_);
+    chronosync_enabled_ = enabled;
+    chronosync_horizon_ns_ = std::min<uint64_t>(horizon_ns, 250'000'000ull);
+    chronosync_minrtt_offset_ns_ = minrtt_offset_ns;
+    const double horizon_ms = chronosync_enabled_ ? (double(chronosync_horizon_ns_) / 1e6) : 0.0;
+    const double eff_ms = std::max(effective_delay_ms_, horizon_ms);
+    const int64_t delay_us = int64_t(std::llround(eff_ms * 1000.0));
     for (auto& qf : queue_) {
         qf.due_us = uint64_t(std::max<int64_t>(0, int64_t(qf.scheduled_base_us) + delay_us));
     }
@@ -197,15 +214,20 @@ void FramePlayoutQueue::push(const std::string& source_id, const uint8_t* pixels
         bool reanchored = false;
         const uint64_t media_ts = unwrap_media_ts_locked(meta.timestamp_us, arrival_us, reanchored);
         if (!reanchored) {
-            const int64_t sample_offset = int64_t(arrival_us) - int64_t(media_ts);
+            // ARCH-02B V3-05: Smooth symmetric slew tracking (<= 1500 ppm) — NO instant `excess < 0` sawtooth snap!
+            const int64_t sample_offset = (chronosync_enabled_ && chronosync_minrtt_offset_ns_ != 0)
+                                              ? (chronosync_minrtt_offset_ns_ / 1000)
+                                              : (int64_t(arrival_us) - int64_t(media_ts));
             const int64_t excess = sample_offset - clock_offset_us_;
+            const uint64_t dt_us =
+                arrival_us > last_arrival_us_ ? (arrival_us - last_arrival_us_) : 0;
+            // Slew clamp <= 1500 ppm (overflow-safe integer split)
+            const uint64_t max_u = (dt_us / 1'000'000ull) * 1500ull +
+                                   ((dt_us % 1'000'000ull) * 1500ull) / 1'000'000ull;
+            const int64_t max_drift = std::max<int64_t>(1, int64_t(max_u));
             if (excess < 0) {
-                // Faster path observed: tighten baseline immediately.
-                clock_offset_us_ = sample_offset;
+                clock_offset_us_ += std::max<int64_t>(excess, -max_drift);
             } else {
-                const uint64_t dt_us =
-                    arrival_us > last_arrival_us_ ? (arrival_us - last_arrival_us_) : 0;
-                const int64_t max_drift = std::max<int64_t>(1, int64_t(dt_us / 2000));
                 clock_offset_us_ += std::min<int64_t>(excess, max_drift);
                 jitter_us_ = jitter_us_ * 0.875 + double(excess) * 0.125;
             }
@@ -228,9 +250,12 @@ void FramePlayoutQueue::push(const std::string& source_id, const uint8_t* pixels
             last_decay_us_ = arrival_us;
         }
 
+        const double horizon_ms = chronosync_enabled_ ? (double(chronosync_horizon_ns_) / 1e6) : 0.0;
+        const double active_delay_ms = std::max(effective_delay_ms_, horizon_ms);
+
         const uint64_t scheduled_base =
             uint64_t(std::max<int64_t>(0, int64_t(media_ts) + clock_offset_us_));
-        const int64_t delay_us = int64_t(std::llround(effective_delay_ms_ * 1000.0));
+        const int64_t delay_us = int64_t(std::llround(active_delay_ms * 1000.0));
         const uint64_t due_us = uint64_t(std::max<int64_t>(0, int64_t(scheduled_base) + delay_us));
 
         QueuedFrame qf;
@@ -324,6 +349,11 @@ PlayoutStats FramePlayoutQueue::stats() const {
     s.frames_released = frames_released_;
     s.frames_dropped_late = frames_dropped_late_;
     return s;
+}
+
+int64_t FramePlayoutQueue::clock_offset_us() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return clock_offset_us_;
 }
 
 }  // namespace lvm

@@ -1247,6 +1247,9 @@ void LanVidVCamPin::push_loop() {
     const double qpc_to_100ns = (qpc_freq.QuadPart > 0)
                                     ? (10'000'000.0 / double(qpc_freq.QuadPart))
                                     : 1.0;
+    const uint64_t qpc_t0_ns = (qpc_freq.QuadPart > 0)
+                                   ? static_cast<uint64_t>((double(qpc_t0.QuadPart) * 1e9) / double(qpc_freq.QuadPart))
+                                   : 0ull;
 
     uint64_t       frame_idx        = 0;
     uint64_t       last_hb_qpc_100  = 0;
@@ -1286,9 +1289,11 @@ void LanVidVCamPin::push_loop() {
             uint32_t src_h  = 0;
             uint64_t seq    = 0;
             uint64_t ts_ns  = 0;
+            bool has_live_frame = false;
             const uint8_t* nv12_ready = standby_nv12.data();
 
             if (bus.is_open() && bus.read_latest_nv12(raw_nv12.data(), src_w, src_h, seq, ts_ns)) {
+                has_live_frame = true;
                 if (int(src_w) == out_w && int(src_h) == out_h) {
                     nv12_ready = raw_nv12.data();
                 } else {
@@ -1312,6 +1317,16 @@ void LanVidVCamPin::push_loop() {
             REFERENCE_TIME rt_start = 0;
             if (!parent_->query_stream_clock_time(rt_start)) {
                 rt_start = static_cast<REFERENCE_TIME>(frame_idx * uint64_t(spec.avg_time_100ns));
+            }
+            // ARCH-02B V3-06: Align VCam DirectShow sample timestamps to horizon-synchronized
+            // capture_qpc_ns relative to stream start QPC epoch when in the same QPC domain.
+            if (has_live_frame && ts_ns > 0ull && qpc_t0_ns > 0ull) {
+                const int64_t rel_ns = static_cast<int64_t>(ts_ns) - static_cast<int64_t>(qpc_t0_ns);
+                const REFERENCE_TIME cap_rt = (rel_ns > 0) ? static_cast<REFERENCE_TIME>(rel_ns / 100LL) : 0;
+                const REFERENCE_TIME skew   = (cap_rt >= rt_start) ? (cap_rt - rt_start) : (rt_start - cap_rt);
+                if (skew <= 20'000'000LL) {  // within 2.0 s of stream clock -> valid QPC epoch
+                    rt_start = cap_rt;
+                }
             }
             if (rt_start < last_rt_end) rt_start = last_rt_end;
             REFERENCE_TIME rt_stop = rt_start + spec.avg_time_100ns;

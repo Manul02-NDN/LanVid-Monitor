@@ -282,7 +282,8 @@ void VCamExportManager::sync_slot_metadata(size_t slot_idx,
     sl.active_readers = sl.bus.active_reader_count();
 }
 
-void VCamExportManager::maybe_export_d3d11_frame(size_t slot_idx, const VideoTexture& tex) {
+void VCamExportManager::maybe_export_d3d11_frame(size_t slot_idx, const VideoTexture& tex,
+                                                 uint64_t capture_ts_ns) {
 #if defined(_WIN32)
     if (slot_idx >= kSlots || !d3d_dev_ || !d3d_ctx_) return;
     auto& sl = slots_[slot_idx];
@@ -306,7 +307,7 @@ void VCamExportManager::maybe_export_d3d11_frame(size_t slot_idx, const VideoTex
         }
         if (SUCCEEDED(hr_m) && mapped.pData) {
             (void)sl.bus.publish_nv12_frame(
-                static_cast<const uint8_t*>(mapped.pData), rslot.width, rslot.height);
+                static_cast<const uint8_t*>(mapped.pData), rslot.width, rslot.height, rslot.timestamp_ns);
             ++sl.exported_frames;
             d3d_ctx_->Unmap(rslot.buf, 0);
         }
@@ -395,12 +396,14 @@ void VCamExportManager::maybe_export_d3d11_frame(size_t slot_idx, const VideoTex
 
     wslot.width           = out_w;
     wslot.height          = out_h;
+    wslot.timestamp_ns    = capture_ts_ns;
     wslot.pending         = true;
     sl.write_idx          = (sl.write_idx + 1u) % SlotState::kStagingRing;
     sl.last_submitted_seq = tex.last_seq();
 #else
     (void)slot_idx;
     (void)tex;
+    (void)capture_ts_ns;
 #endif
 }
 
@@ -410,7 +413,8 @@ void VCamExportManager::maybe_export_cpu_frame(size_t slot_idx,
                                                int height,
                                                int stride,
                                                bool is_rgba,
-                                               uint64_t frame_seq) {
+                                               uint64_t frame_seq,
+                                               uint64_t capture_ts_ns) {
     if (slot_idx >= kSlots || !pixels || width <= 0 || height <= 0) return;
     auto& sl = slots_[slot_idx];
     if (!sl.enabled || !sl.bus.is_open() || frame_seq == sl.last_submitted_seq) return;
@@ -422,7 +426,7 @@ void VCamExportManager::maybe_export_cpu_frame(size_t slot_idx,
     uint32_t out_h = 1080;
     clamp_export_dimensions(width, height, out_w, out_h);
 
-    const bool ok = sl.bus.publish_nv12_inplace(out_w, out_h, 0ull, [&](uint8_t* dst_nv12, size_t) {
+    const bool ok = sl.bus.publish_nv12_inplace(out_w, out_h, capture_ts_ns, [&](uint8_t* dst_nv12, size_t) {
         lvm::vcam::bgra_to_nv12_bt709(pixels, width, height, stride, is_rgba,
                                       dst_nv12, int(out_w), int(out_h));
     });

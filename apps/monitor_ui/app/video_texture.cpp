@@ -222,11 +222,14 @@ bool VideoTexture::save_ppm_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, c
 
 #if defined(LVM_HAS_ULLC_D3D11)
 bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverEngine& ullc_eng,
-                                     ullc::UllcSharedGpuSlot* out_slot) {
+                                     ullc::UllcSharedGpuSlot* out_slot,
+                                     uint64_t target_capture_qpc_ns) {
     if (!dev) return false;
     ullc::UllcSharedGpuSlot desc{};
-    if (!ullc_eng.acquire_latest_shared_frame(last_seq_, desc) ||
-        desc.dxgi_shared_handle == 0 || desc.width == 0 || desc.height == 0) {
+    const bool acquired = (target_capture_qpc_ns != 0ull)
+                              ? ullc_eng.acquire_shared_frame_for_horizon(last_seq_, target_capture_qpc_ns, desc)
+                              : ullc_eng.acquire_latest_shared_frame(last_seq_, desc);
+    if (!acquired || desc.dxgi_shared_handle == 0 || desc.width == 0 || desc.height == 0) {
         return false;
     }
     if (out_slot) *out_slot = desc;

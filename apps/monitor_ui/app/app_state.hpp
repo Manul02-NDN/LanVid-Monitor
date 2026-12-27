@@ -231,6 +231,13 @@ struct AppState {
     bool diag_qwave_stopped = false;
     uint64_t ullc_cam_tx_frames = 0;
 
+    // ARCH-02B: ChronoSync Playout Horizon & Sovereign Flight Recorder state
+    int chronosync_mode = 0;  // 0 = LV_CHRONOSYNC_MODE_GENLOCK, 1 = LV_CHRONOSYNC_MODE_ULTRA_LOW_SOLO
+    float chronosync_horizon_ms = 0.0f;
+    bool flight_diag_enabled = true;
+    uint64_t flight_diag_events = 0;
+    std::string flight_diag_last_export;
+
     // Studio Auto Camera Match UI state (synchronized across SHM with OBS Studio)
     int color_match_mode = 0;            // 0=Off, 1=OneShotLock, 2=ContinuousLive, 3=NeutralAuto
     uint16_t color_master_stream_id = 0;

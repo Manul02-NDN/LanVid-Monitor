@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "common/lv_diag_flight_recorder.h"
 #include "common/util.hpp"
 
 #if defined(_WIN32)
@@ -131,6 +132,18 @@ MultiCamSelectorBackend::~MultiCamSelectorBackend() {
     stop();
 }
 
+int MultiCamSelectorBackend::compute_decode_threads(bool is_selected, bool multiview_active) noexcept {
+    const int hw = std::max(1, int(std::thread::hardware_concurrency()));
+    if (!is_selected) {
+        return 1;  // Strictly 1 decode thread per auxiliary preview slot
+    }
+    if (multiview_active) {
+        // Bound selected slot threads alongside 8 aux preview slots so 4-core CPUs never oversubscribe
+        return (hw <= 4) ? 1 : std::clamp(hw / 2, 2, 4);
+    }
+    return std::clamp(hw, 1, 4);  // 2..4 threads for Solo/selected on multi-core CPUs
+}
+
 int MultiCamSelectorBackend::parse_slot_index(const std::string& source_id) {
     constexpr const char* kPrefix = "slot:";
     if (source_id.rfind(kPrefix, 0) != 0) return -1;
@@ -223,7 +236,9 @@ LvmErrorCode MultiCamSelectorBackend::start(const LvmConfig& cfg, FrameMailbox* 
     rcfg.bind_port = 0;  // ephemeral loopback port
     rcfg.output_format = (cfg.output_format == LVM_PIXEL_RGBA8888) ? LV_PIXEL_FORMAT_RGBA8888
                                                                    : LV_PIXEL_FORMAT_BGRA8888;
-    rcfg.decode_threads = cfg.decode_threads;  // 0 = full hardware concurrency!
+    rcfg.decode_threads = (cfg.decode_threads > 0)
+                              ? cfg.decode_threads
+                              : compute_decode_threads(true, multiview_enabled_.load(std::memory_order_acquire));
     rcfg.conceal_mode = (cfg.conceal_mode == LVM_CONCEAL_GRAY) ? LV_CONCEALMENT_GRAY
                                                                : LV_CONCEALMENT_PREV_FRAME;
     rcfg.frame_timeout_ms = std::clamp(std::max(120.0, double(delay_ms)), 120.0, 250.0);
@@ -284,21 +299,36 @@ LvmErrorCode MultiCamSelectorBackend::start(const LvmConfig& cfg, FrameMailbox* 
     rx_loopback_port_.store(0, std::memory_order_release);
     selected_slot_.store(-1, std::memory_order_release);
     selected_ep_key_.store(0, std::memory_order_release);
+    selected_dst_ip_.store(0, std::memory_order_release);
+    selected_dst_port_.store(0, std::memory_order_release);
     selected_gen_.store(0, std::memory_order_release);
     pending_rx_reset_.store(false, std::memory_order_release);
     last_decoded_frame_us_.store(0, std::memory_order_release);
     audio_peak_dbfs_.store(-120.0f, std::memory_order_release);
+
+    selected_spsc_ = std::make_unique<SpscPacketRing>();
     for (size_t i = 0; i < kMaxDemuxSlots; ++i) {
         slot_mailboxes_[i].clear();
         slot_audio_peak_dbfs_[i].store(-120.0f, std::memory_order_relaxed);
         aux_ep_keys_[i].store(0, std::memory_order_relaxed);
+        aux_dst_ips_[i].store(0, std::memory_order_relaxed);
+        aux_dst_ports_[i].store(0, std::memory_order_relaxed);
         aux_loopback_ports_[i].store(0, std::memory_order_relaxed);
+        spsc_rings_[i] = std::make_unique<SpscPacketRing>();
     }
+
+    chronosync_open_ = (lv_chronosync_open(&chronosync_, 1) != 0);
+    if (chronosync_open_) {
+        lv_diag_record(0u, LV_DIAG_DOM_CHRONOSYNC, LV_DIAG_EVT_SHM_ATTACH, 1, 0);
+    }
+
     bound_video_port_.store(actual_vport, std::memory_order_release);
     bound_tally_port_.store(actual_tally_port, std::memory_order_release);
     stop_demux_.store(false, std::memory_order_release);
+    dispatch_has_work_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
 
+    dispatch_thread_ = std::thread(&MultiCamSelectorBackend::dispatch_loop, this);
     demux_thread_ = std::thread(&MultiCamSelectorBackend::demux_loop, this);
     return LVM_OK;
 }
@@ -306,7 +336,14 @@ LvmErrorCode MultiCamSelectorBackend::start(const LvmConfig& cfg, FrameMailbox* 
 void MultiCamSelectorBackend::stop() {
     stop_demux_.store(true, std::memory_order_release);
     running_.store(false, std::memory_order_release);
+    dispatch_wake_cv_.notify_all();
     if (demux_thread_.joinable()) demux_thread_.join();
+    if (dispatch_thread_.joinable()) dispatch_thread_.join();
+
+    if (chronosync_open_) {
+        lv_chronosync_close(&chronosync_);
+        chronosync_open_ = false;
+    }
 
     LvReceiverHandle* dead_rx = nullptr;
     LvTallyIntercomHandle* dead_tally = nullptr;
@@ -336,9 +373,13 @@ void MultiCamSelectorBackend::stop() {
     const int64_t rs = relay_sock_.exchange(-1, std::memory_order_acq_rel);
     if (rs >= 0) close_native_sock(NativeSock(rs));
 
+    selected_spsc_.reset();
+    for (auto& r : spsc_rings_) r.reset();
     for (auto& mb : slot_mailboxes_) mb.clear();
     selected_slot_.store(-1, std::memory_order_release);
     selected_ep_key_.store(0, std::memory_order_release);
+    selected_dst_ip_.store(0, std::memory_order_release);
+    selected_dst_port_.store(0, std::memory_order_release);
     rx_loopback_port_.store(0, std::memory_order_release);
     bound_video_port_.store(0, std::memory_order_release);
     bound_tally_port_.store(0, std::memory_order_release);
@@ -367,6 +408,7 @@ bool MultiCamSelectorBackend::restart_internal_receiver_locked() {
 
     LV_ReceiverConfig cfg = rx_cfg_;
     cfg.bind_port = 0;
+    cfg.decode_threads = compute_decode_threads(true, multiview_enabled_.load(std::memory_order_acquire));
     if (lv_sdk_receiver_start(h, &cfg) != LV_OK) {
         lv_receiver_set_video_callback(h, nullptr, nullptr);
         lv_receiver_set_audio_callback(h, nullptr, nullptr);
@@ -563,32 +605,60 @@ void MultiCamSelectorBackend::on_aux_audio_chunk(int slot_idx, const LV_AudioChu
 }
 
 int MultiCamSelectorBackend::match_or_assign_slot_locked(uint32_t ip_be, uint16_t port,
-                                                         uint64_t now_us, bool& rebound_selected) {
+                                                         uint16_t stream_id, uint64_t now_us,
+                                                         bool& rebound_selected) {
     rebound_selected = false;
-    // 1. Exact (ip, port) match
-    for (size_t i = 0; i < slots_.size(); ++i) {
-        if (slots_[i].bound && slots_[i].ip_be == ip_be && slots_[i].port == port) {
-            return int(i);
+
+    // 1. Exact match: strictly key on (ip_be, stream_id) whenever stream_id != 0!
+    if (stream_id != 0u) {
+        for (size_t i = 0; i < slots_.size(); ++i) {
+            if (slots_[i].bound && slots_[i].ip_be == ip_be && slots_[i].stream_id == stream_id) {
+                if (slots_[i].port != port) {
+                    slots_[i].port = port;
+                    if (int(i) == selected_slot_.load(std::memory_order_acquire)) {
+                        selected_dst_ip_.store(ip_be, std::memory_order_release);
+                        selected_dst_port_.store(port, std::memory_order_release);
+                    } else if (i < kMaxDemuxSlots) {
+                        aux_dst_ips_[i].store(ip_be, std::memory_order_release);
+                        aux_dst_ports_[i].store(port, std::memory_order_release);
+                    }
+                }
+                return int(i);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < slots_.size(); ++i) {
+            if (slots_[i].bound && slots_[i].stream_id == 0u &&
+                slots_[i].ip_be == ip_be && slots_[i].port == port) {
+                return int(i);
+            }
         }
     }
 
     const std::string ip_str = ipv4_be_to_string(ip_be);
 
-    // 2. Pinned slot or same-IP sender that reconnected on a new ephemeral port (>120 ms silence)
+    // 2. Pinned slot or legacy (stream_id == 0) same-IP sender that reconnected on a new ephemeral port (>120 ms silence).
+    //    CRITICAL (ARCH-02B V2-03): When stream_id != 0, NEVER hijack or merge another slot from the same IP!
     for (size_t i = 0; i < slots_.size(); ++i) {
         auto& s = slots_[i];
         const bool silent_reconnect =
-            s.bound && s.ip_be == ip_be && now_us >= s.last_pkt_us && (now_us - s.last_pkt_us) > 120'000ull;
+            (stream_id == 0u) && s.bound && s.stream_id == 0u && s.ip_be == ip_be &&
+            now_us >= s.last_pkt_us && (now_us - s.last_pkt_us) > 120'000ull;
         const bool pinned_match = !s.bound && !s.pinned_ip.empty() && s.pinned_ip == ip_str;
         if (silent_reconnect || pinned_match) {
             s.bound = true;
             s.ip_be = ip_be;
             s.port = port;
+            s.stream_id = stream_id;
             s.sender_ip = ip_str;
-            if (s.source_name.empty()) s.source_name = ip_str;
+            if (s.source_name.empty()) {
+                s.source_name = (stream_id != 0u) ? (ip_str + " #" + std::to_string(stream_id)) : ip_str;
+            }
             s.has_frame_id = false;
             if (int(i) == selected_slot_.load(std::memory_order_acquire)) {
-                selected_ep_key_.store(make_ep_key(ip_be, port), std::memory_order_release);
+                selected_ep_key_.store(make_ep_key(ip_be, port, stream_id), std::memory_order_release);
+                selected_dst_ip_.store(ip_be, std::memory_order_release);
+                selected_dst_port_.store(port, std::memory_order_release);
                 rebound_selected = true;
             }
             return int(i);
@@ -602,15 +672,20 @@ int MultiCamSelectorBackend::match_or_assign_slot_locked(uint32_t ip_be, uint16_
             s.bound = true;
             s.ip_be = ip_be;
             s.port = port;
+            s.stream_id = stream_id;
             s.sender_ip = ip_str;
-            if (s.source_name.empty()) s.source_name = ip_str;
+            if (s.source_name.empty()) {
+                s.source_name = (stream_id != 0u) ? (ip_str + " #" + std::to_string(stream_id)) : ip_str;
+            }
             s.br_t0_us = now_us;
             s.br_b0 = 0;
             s.fps_t0_us = now_us;
             s.fps_n = 0;
             s.has_frame_id = false;
             if (int(i) == selected_slot_.load(std::memory_order_acquire)) {
-                selected_ep_key_.store(make_ep_key(ip_be, port), std::memory_order_release);
+                selected_ep_key_.store(make_ep_key(ip_be, port, stream_id), std::memory_order_release);
+                selected_dst_ip_.store(ip_be, std::memory_order_release);
+                selected_dst_port_.store(port, std::memory_order_release);
                 if (rx_loopback_port_.load(std::memory_order_acquire) == 0) {
                     rebound_selected = true;
                 }
@@ -621,15 +696,65 @@ int MultiCamSelectorBackend::match_or_assign_slot_locked(uint32_t ip_be, uint16_
     return -1;
 }
 
+void MultiCamSelectorBackend::dispatch_loop() {
+    const NativeSock rs = NativeSock(relay_sock_.load(std::memory_order_acquire));
+    if (rs == kInvalidSock) return;
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    SpscPacketSlot pkt{};
+    while (!stop_demux_.load(std::memory_order_acquire)) {
+        bool did_work = false;
+        if (selected_spsc_) {
+            for (int b = 0; b < 128 && selected_spsc_->pop(pkt); ++b) {
+                did_work = true;
+                if (pkt.dst_port != 0u) {
+                    dst.sin_port = htons(pkt.dst_port);
+                    ::sendto(rs, reinterpret_cast<const char*>(pkt.data),
+#if defined(_WIN32)
+                             int(pkt.len),
+#else
+                             size_t(pkt.len),
+#endif
+                             0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+                }
+            }
+        }
+        for (size_t i = 0; i < kMaxDemuxSlots; ++i) {
+            auto* ring = spsc_rings_[i].get();
+            if (!ring) continue;
+            for (int b = 0; b < 64 && ring->pop(pkt); ++b) {
+                did_work = true;
+                if (pkt.dst_port != 0u) {
+                    dst.sin_port = htons(pkt.dst_port);
+                    ::sendto(rs, reinterpret_cast<const char*>(pkt.data),
+#if defined(_WIN32)
+                             int(pkt.len),
+#else
+                             size_t(pkt.len),
+#endif
+                             0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+                }
+            }
+        }
+        if (!did_work) {
+            dispatch_has_work_.store(false, std::memory_order_release);
+            std::unique_lock<std::mutex> lk(dispatch_wake_mu_);
+            dispatch_wake_cv_.wait_for(lk, std::chrono::microseconds(500), [&]() {
+                return stop_demux_.load(std::memory_order_acquire) ||
+                       dispatch_has_work_.load(std::memory_order_acquire);
+            });
+        }
+    }
+}
+
 void MultiCamSelectorBackend::demux_loop() {
     uint8_t buf[2048];
     const NativeSock ds = NativeSock(demux_sock_.load(std::memory_order_acquire));
     const NativeSock rs = NativeSock(relay_sock_.load(std::memory_order_acquire));
     if (ds == kInvalidSock || rs == kInvalidSock) return;
-
-    sockaddr_in rx_dst{};
-    rx_dst.sin_family = AF_INET;
-    rx_dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
     while (!stop_demux_.load(std::memory_order_acquire)) {
         // Wait up to 2 ms for either external camera traffic OR internal receiver control traffic.
@@ -653,11 +778,13 @@ void MultiCamSelectorBackend::demux_loop() {
         const uint16_t rx_port = rx_loopback_port_.load(std::memory_order_acquire);
         const uint64_t sel_key_snap = selected_ep_key_.load(std::memory_order_acquire);
         const bool mv_active = multiview_enabled_.load(std::memory_order_acquire);
-        rx_dst.sin_port = htons(rx_port);
 
         struct AuxRoute {
+            size_t   slot_idx;
             uint64_t ep_key;
             uint16_t port;
+            uint32_t dst_ip;
+            uint16_t dst_port;
         };
         AuxRoute aux_routes[kMaxConcurrentStreams]{};
         int aux_route_cnt = 0;
@@ -666,7 +793,10 @@ void MultiCamSelectorBackend::demux_loop() {
                 const uint16_t ap = aux_loopback_ports_[si].load(std::memory_order_acquire);
                 const uint64_t ak = aux_ep_keys_[si].load(std::memory_order_acquire);
                 if (ap != 0 && ak != 0 && ak != sel_key_snap) {
-                    aux_routes[aux_route_cnt++] = AuxRoute{ak, ap};
+                    aux_routes[aux_route_cnt++] = AuxRoute{
+                        si, ak, ap,
+                        aux_dst_ips_[si].load(std::memory_order_acquire),
+                        aux_dst_ports_[si].load(std::memory_order_acquire)};
                 }
             }
         }
@@ -676,6 +806,7 @@ void MultiCamSelectorBackend::demux_loop() {
         struct BatchAccum {
             uint32_t ip_be = 0;
             uint16_t port = 0;
+            uint16_t stream_id = 0;
             uint64_t bytes = 0;
             uint32_t new_frames = 0;
             uint32_t last_fid = 0;
@@ -686,6 +817,7 @@ void MultiCamSelectorBackend::demux_loop() {
         };
         BatchAccum accum[kMaxDemuxSlots]{};
         int accum_cnt = 0;
+        bool pushed_any_spsc = false;
 
         // 1. Drain up to 1024 incoming datagrams from external LanVid senders
         for (int iter = 0; iter < 1024; ++iter) {
@@ -709,29 +841,27 @@ void MultiCamSelectorBackend::demux_loop() {
             const uint8_t flags = buf[3];
             const uint32_t src_ip_be = src.sin_addr.s_addr;
             const uint16_t src_port = ntohs(src.sin_port);
-            const uint64_t key = make_ep_key(src_ip_be, src_port);
+            const uint16_t sid = extract_lvsp_stream_id(buf, size_t(n));
+            const uint64_t key = make_ep_key(src_ip_be, src_port, sid);
 
-            // Fast path: forward selected source immediately with ZERO mutex locks!
-            if (rx_port != 0 && key == sel_key_snap) {
-                ::sendto(rs, reinterpret_cast<const char*>(buf),
-#if defined(_WIN32)
-                         int(n),
-#else
-                         size_t(n),
-#endif
-                         0, reinterpret_cast<const sockaddr*>(&rx_dst), sizeof(rx_dst));
+            // Wait-free SPSC push: zero mutexes and zero sendto syscalls in demux_loop!
+            if (rx_port != 0 && key == sel_key_snap && selected_spsc_) {
+                if (selected_spsc_->push(buf, uint16_t(n), rx_port)) {
+                    pushed_any_spsc = true;
+                } else {
+                    lv_diag_counter_inc(LV_DIAG_CTR_UDP_DROPS);
+                }
             } else if (aux_route_cnt > 0) {
                 for (int r = 0; r < aux_route_cnt; ++r) {
                     if (aux_routes[r].ep_key == key) {
-                        sockaddr_in adst = rx_dst;
-                        adst.sin_port = htons(aux_routes[r].port);
-                        ::sendto(rs, reinterpret_cast<const char*>(buf),
-#if defined(_WIN32)
-                                 int(n),
-#else
-                                 size_t(n),
-#endif
-                                 0, reinterpret_cast<const sockaddr*>(&adst), sizeof(adst));
+                        auto* ring = spsc_rings_[aux_routes[r].slot_idx].get();
+                        if (ring) {
+                            if (ring->push(buf, uint16_t(n), aux_routes[r].port)) {
+                                pushed_any_spsc = true;
+                            } else {
+                                lv_diag_counter_inc(LV_DIAG_CTR_UDP_DROPS);
+                            }
+                        }
                         break;
                     }
                 }
@@ -740,7 +870,11 @@ void MultiCamSelectorBackend::demux_loop() {
             if (pkt_type == 0x1u || pkt_type == 0x3u) {
                 int ai = -1;
                 for (int k = 0; k < accum_cnt; ++k) {
-                    if (accum[k].ip_be == src_ip_be && accum[k].port == src_port) {
+                    const bool match = (sid != 0u)
+                                           ? (accum[k].ip_be == src_ip_be && accum[k].stream_id == sid)
+                                           : (accum[k].ip_be == src_ip_be && accum[k].stream_id == 0u &&
+                                              accum[k].port == src_port);
+                    if (match) {
                         ai = k;
                         break;
                     }
@@ -749,9 +883,11 @@ void MultiCamSelectorBackend::demux_loop() {
                     ai = accum_cnt++;
                     accum[ai].ip_be = src_ip_be;
                     accum[ai].port = src_port;
+                    accum[ai].stream_id = sid;
                 }
                 if (ai >= 0) {
                     auto& a = accum[ai];
+                    a.port = src_port;
                     a.bytes += uint64_t(n);
                     if (pkt_type == 0x1u) {
                         const uint8_t codec_raw = uint8_t((flags & 0xC0u) >> 6);
@@ -776,6 +912,12 @@ void MultiCamSelectorBackend::demux_loop() {
             }
         }
 
+        if (pushed_any_spsc) {
+            if (!dispatch_has_work_.exchange(true, std::memory_order_acq_rel)) {
+                dispatch_wake_cv_.notify_one();
+            }
+        }
+
         // Apply accumulated source stats under a single slots_mu_ acquisition
         if (accum_cnt > 0) {
             bool any_rebound = false;
@@ -784,7 +926,7 @@ void MultiCamSelectorBackend::demux_loop() {
                 for (int k = 0; k < accum_cnt; ++k) {
                     const auto& a = accum[k];
                     bool rebound_sel = false;
-                    const int si = match_or_assign_slot_locked(a.ip_be, a.port, now, rebound_sel);
+                    const int si = match_or_assign_slot_locked(a.ip_be, a.port, a.stream_id, now, rebound_sel);
                     if (rebound_sel) any_rebound = true;
                     if (si < 0) continue;
                     auto& s = slots_[size_t(si)];
@@ -828,7 +970,8 @@ void MultiCamSelectorBackend::demux_loop() {
 
         // 2. Drain outgoing control packets (PING, AIMD Feedback, PLI) from internal LvReceiverHandles
         //    and forward them straight back out of demux_sock_ (:5006) to the matching remote sender!
-        const uint64_t sel_key = selected_ep_key_.load(std::memory_order_acquire);
+        const uint32_t sel_ip = selected_dst_ip_.load(std::memory_order_acquire);
+        const uint16_t sel_port = selected_dst_port_.load(std::memory_order_acquire);
         for (int iter = 0; iter < 64; ++iter) {
             sockaddr_in from{};
 #if defined(_WIN32)
@@ -842,23 +985,29 @@ void MultiCamSelectorBackend::demux_loop() {
 #endif
             if (n <= 0) break;
             const uint16_t from_port = ntohs(from.sin_port);
-            uint64_t dst_key = 0;
+            uint32_t dst_ip = 0;
+            uint16_t dst_port = 0;
             if (rx_port != 0 && from_port == rx_port) {
-                dst_key = sel_key;
+                dst_ip = sel_ip;
+                dst_port = sel_port;
             } else {
                 for (int r = 0; r < aux_route_cnt; ++r) {
                     if (aux_routes[r].port == from_port) {
-                        dst_key = aux_routes[r].ep_key;
+                        dst_ip = aux_routes[r].dst_ip;
+                        dst_port = aux_routes[r].dst_port;
                         break;
                     }
                 }
-                if (dst_key == 0 && aux_route_cnt == 0) dst_key = sel_key;
+                if (dst_ip == 0 && aux_route_cnt == 0) {
+                    dst_ip = sel_ip;
+                    dst_port = sel_port;
+                }
             }
-            if (dst_key != 0) {
+            if (dst_ip != 0 && dst_port != 0) {
                 sockaddr_in target{};
                 target.sin_family = AF_INET;
-                target.sin_addr.s_addr = uint32_t(dst_key >> 16);
-                target.sin_port = htons(uint16_t(dst_key & 0xFFFFu));
+                target.sin_addr.s_addr = dst_ip;
+                target.sin_port = htons(dst_port);
                 ::sendto(ds, reinterpret_cast<const char*>(buf),
 #if defined(_WIN32)
                          int(n),
@@ -951,6 +1100,8 @@ void MultiCamSelectorBackend::stop_aux_decoder_locked(size_t slot_idx) {
     if (slot_idx >= kMaxDemuxSlots) return;
     aux_loopback_ports_[slot_idx].store(0, std::memory_order_release);
     aux_ep_keys_[slot_idx].store(0, std::memory_order_release);
+    aux_dst_ips_[slot_idx].store(0, std::memory_order_release);
+    aux_dst_ports_[slot_idx].store(0, std::memory_order_release);
     auto& dec = aux_decoders_[slot_idx];
     if (dec) {
         if (dec->rx) {
@@ -1000,7 +1151,7 @@ void MultiCamSelectorBackend::sync_aux_decoders(uint64_t now_us) {
             if (has_video && recent) {
                 cands[i].ip_be  = s.ip_be;
                 cands[i].port   = s.port;
-                cands[i].ep_key = make_ep_key(s.ip_be, s.port);
+                cands[i].ep_key = make_ep_key(s.ip_be, s.port, s.stream_id);
                 cands[i].live   = true;
             }
         }
@@ -1041,7 +1192,7 @@ void MultiCamSelectorBackend::sync_aux_decoders(uint64_t now_us) {
 
             LV_ReceiverConfig acfg = rx_cfg_;
             acfg.bind_port      = 0;
-            acfg.decode_threads = 2;  // Bounded thread count across 9 simultaneous Multiview streams
+            acfg.decode_threads = compute_decode_threads(false, true);  // Strictly 1 thread per aux preview slot
             if (lv_sdk_receiver_start(dec->rx, &acfg) != LV_OK) {
                 lv_receiver_set_video_callback(dec->rx, nullptr, nullptr);
                 lv_receiver_set_audio_callback(dec->rx, nullptr, nullptr);
@@ -1058,6 +1209,8 @@ void MultiCamSelectorBackend::sync_aux_decoders(uint64_t now_us) {
                 continue;
             }
 
+            aux_dst_ips_[i].store(cands[i].ip_be, std::memory_order_release);
+            aux_dst_ports_[i].store(cands[i].port, std::memory_order_release);
             aux_ep_keys_[i].store(dec->ep_key, std::memory_order_release);
             aux_loopback_ports_[i].store(dec->loopback_port, std::memory_order_release);
             aux_decoders_[i] = std::move(dec);
@@ -1099,15 +1252,25 @@ void MultiCamSelectorBackend::service(uint64_t now_us) {
 
     sync_aux_decoders(now_us);
 
+    // 0. Apply ChronoSync group playout horizon from LanVid_ChronoSync_v1 SHM
+    if (chronosync_open_ && chronosync_.view) {
+        LvChronoSyncShm snap{};
+        if (lv_chronosync_read_snapshot(chronosync_.view, &snap)) {
+            const uint64_t now_ns = now_us * 1000ull;
+            const bool genlock = (snap.sync_mode == uint32_t(LV_CHRONOSYNC_MODE_GENLOCK));
+            const uint64_t horizon_ns = lv_chronosync_effective_horizon_ns(&snap, now_ns);
+            playout_.set_chronosync_horizon(horizon_ns, genlock, 0);
+        }
+    }
+
     // 1. Poll TallyIntercom
     {
         std::lock_guard<std::mutex> rlk(rx_mu_);
         if (tally_) lv_tally_intercom_poll(tally_);
     }
 
-    // 2. Seamless same-IP resolution-switch migration:
-    // If the selected slot stopped sending (>300 ms silent) AND another slot from the EXACT SAME IP
-    // is actively streaming (<200 ms since last packet), follow that sender seamlessly!
+    // 2. Seamless same-IP resolution-switch migration (legacy stream_id == 0 ONLY!):
+    //    ARCH-02B V2-03: NEVER merge or hijack another slot from the same IP when stream_id != 0!
     bool migrated = false;
     uint32_t migrated_ip = 0;
     uint16_t migrated_port = 0;
@@ -1115,13 +1278,14 @@ void MultiCamSelectorBackend::service(uint64_t now_us) {
         const int sel = selected_slot_.load(std::memory_order_acquire);
         if (sel >= 0) {
             std::lock_guard<std::mutex> slk(slots_mu_);
-            if (size_t(sel) < slots_.size() && slots_[size_t(sel)].bound) {
+            if (size_t(sel) < slots_.size() && slots_[size_t(sel)].bound &&
+                slots_[size_t(sel)].stream_id == 0u) {
                 auto& cur = slots_[size_t(sel)];
                 const bool cur_silent =
                     (cur.last_pkt_us > 0 && now_us >= cur.last_pkt_us && (now_us - cur.last_pkt_us) > 300'000ull);
                 if (cur_silent) {
                     for (size_t j = 0; j < slots_.size(); ++j) {
-                        if (int(j) == sel || !slots_[j].bound) continue;
+                        if (int(j) == sel || !slots_[j].bound || slots_[j].stream_id != 0u) continue;
                         auto& cand = slots_[j];
                         const bool cand_live =
                             (cand.last_pkt_us > 0 && now_us >= cand.last_pkt_us &&
@@ -1137,13 +1301,16 @@ void MultiCamSelectorBackend::service(uint64_t now_us) {
                             cand.bound = false;
                             cand.ip_be = 0;
                             cand.port = 0;
+                            cand.stream_id = 0;
                             cand.last_pkt_us = 0;
                             cand.frame_count = 0;
                             migrated = true;
                             migrated_ip = cur.ip_be;
                             migrated_port = cur.port;
-                            selected_ep_key_.store(make_ep_key(cur.ip_be, cur.port),
+                            selected_ep_key_.store(make_ep_key(cur.ip_be, cur.port, cur.stream_id),
                                                    std::memory_order_release);
+                            selected_dst_ip_.store(cur.ip_be, std::memory_order_release);
+                            selected_dst_port_.store(cur.port, std::memory_order_release);
                             break;
                         }
                     }
@@ -1257,18 +1424,23 @@ LvmErrorCode MultiCamSelectorBackend::select_source(const std::string& source_id
 
     uint32_t ip_be = 0;
     uint16_t port = 0;
+    uint16_t sid = 0;
     uint32_t cam_id = 0;
     {
         std::lock_guard<std::mutex> slk(slots_mu_);
         if (size_t(idx) >= slots_.size()) return LVM_ERR_NOT_FOUND;
         ip_be = slots_[size_t(idx)].ip_be;
         port = slots_[size_t(idx)].port;
+        sid = slots_[size_t(idx)].stream_id;
         cam_id = slots_[size_t(idx)].camera_id;
     }
 
     const int prev = selected_slot_.exchange(idx, std::memory_order_acq_rel);
     selected_gen_.fetch_add(1, std::memory_order_acq_rel);
-    selected_ep_key_.store((ip_be && port) ? make_ep_key(ip_be, port) : 0ull, std::memory_order_release);
+    selected_ep_key_.store((ip_be && (port || sid)) ? make_ep_key(ip_be, port, sid) : 0ull,
+                           std::memory_order_release);
+    selected_dst_ip_.store(ip_be, std::memory_order_release);
+    selected_dst_port_.store(port, std::memory_order_release);
 
     // Flush queued playout frames and restart internal LvReceiverHandle cleanly so zero packets or
     // frames from the old source bleed across the switch!

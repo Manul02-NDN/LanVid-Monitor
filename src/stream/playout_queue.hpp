@@ -55,11 +55,15 @@ public:
     // Live reconfiguration — immediately updates delay/mode and reschedules queued frames.
     void set_delay(uint32_t delay_ms, bool fixed_mode);
 
+    // ARCH-02B V3-02/V3-05: ChronoSync group playout horizon + optional Min-RTT/2 clock offset.
+    void set_chronosync_horizon(uint64_t horizon_ns, bool enabled, int64_t minrtt_offset_ns = 0);
+
     // Enqueues a frame (copies/swizzles pixels outside lock into recycled pool buffer).
     void push(const std::string& source_id, const uint8_t* pixels, const FrameMeta& meta,
               uint64_t arrival_us);
 
     PlayoutStats stats() const;
+    int64_t clock_offset_us() const;
 
 private:
     struct QueuedFrame {
@@ -89,6 +93,9 @@ private:
     uint32_t target_delay_ms_ = 33;
     bool fixed_mode_ = true;
     double effective_delay_ms_ = 33.0;
+    bool chronosync_enabled_ = false;
+    uint64_t chronosync_horizon_ns_ = 0;
+    int64_t chronosync_minrtt_offset_ns_ = 0;
 
     bool clock_init_ = false;
     bool has_media_ts_ = false;

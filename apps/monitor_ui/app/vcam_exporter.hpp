@@ -63,7 +63,8 @@ public:
                             const std::string& camera_name);
 
     // Exports a newly arrived GPU texture frame (only executes GPU CS + async staging if enabled && active_readers > 0).
-    void maybe_export_d3d11_frame(size_t slot_idx, const VideoTexture& tex);
+    // ARCH-02B V3-06: propagates horizon-aligned `capture_ts_ns` (`capture_qpc_ns`) into VCam SHM.
+    void maybe_export_d3d11_frame(size_t slot_idx, const VideoTexture& tex, uint64_t capture_ts_ns = 0ull);
 
     // CPU fallback frame export for non-D3D11 renderers (or headless tests).
     void maybe_export_cpu_frame(size_t slot_idx,
@@ -72,7 +73,8 @@ public:
                                 int height,
                                 int stride,
                                 bool is_rgba,
-                                uint64_t frame_seq);
+                                uint64_t frame_seq,
+                                uint64_t capture_ts_ns = 0ull);
 
     VCamSlotStatus slot_status(size_t slot_idx) const;
 
@@ -95,10 +97,11 @@ private:
 #if defined(_WIN32)
         static constexpr size_t kStagingRing = 3;
         struct StagingSlot {
-            ID3D11Buffer* buf     = nullptr;
-            bool          pending = false;
-            uint32_t      width   = 0;
-            uint32_t      height  = 0;
+            ID3D11Buffer* buf          = nullptr;
+            bool          pending      = false;
+            uint32_t      width        = 0;
+            uint32_t      height       = 0;
+            uint64_t      timestamp_ns = 0;
         };
         ID3D11Buffer*                       uav_buf  = nullptr;
         ID3D11UnorderedAccessView*          uav_view = nullptr;

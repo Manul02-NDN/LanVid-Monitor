@@ -5,7 +5,10 @@
 #include <SDL3/SDL.h>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,6 +18,8 @@
 #include "app/app_state.hpp"
 #include "app/vcam_exporter.hpp"
 #include "app/video_texture.hpp"
+#include "common/lv_chronosync_shm.h"
+#include "common/lv_tally_arb_shm.h"
 #include "lanvid_monitor/monitor_engine.hpp"
 #include "theme/studio_theme.hpp"
 #include <lanvid/lanvid_types.h>
@@ -124,6 +129,14 @@ private:
     void tick_color_match_coordinator(uint64_t now_ms);
     void apply_lvsp_color_match_cpu(uint16_t stream_id, bool is_pgm, size_t slot_idx, LvmFrameView& fv);
 
+    void start_async_lifecycle_worker();
+    void stop_async_lifecycle_worker();
+    void enqueue_async_task(std::function<void()> task);
+    void drain_async_completions(uint64_t now_ms);
+    void publish_chronosync_mode_to_shm();
+    void set_chronosync_mode(int mode, uint64_t now_ms);
+    void export_diagnostics_file(uint64_t now_ms);
+
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);
     void stop_current_ullc(bool allow_lvsp_stop);
@@ -137,6 +150,9 @@ private:
     struct GridSlotRuntime {
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
         std::unique_ptr<ullc::UllcD3d11ReceiverEngine> engine;
+        bool tile_preview_mode = false;
+        bool async_starting = false;
+        uint64_t async_start_gen = 0;
 #endif
         bool is_ullc = false;
         bool active_lvsp = false;
@@ -258,6 +274,39 @@ private:
     StudioFonts fonts_;
     bool theme_dirty_ = true;
     bool disable_config_io_ = false;
+
+    // ARCH-02B: Cross-process Tally Arbitration, ChronoSync Playout Horizon & Async Lifecycle Worker
+    LvTallyArbHandle tally_arb_{};
+    bool tally_arb_open_ = false;
+    uint64_t tally_arb_epoch_ = 1;
+    LvChronoSyncHandle chronosync_{};
+    bool chronosync_open_ = false;
+
+    std::mutex async_mu_;
+    std::condition_variable async_cv_;
+    std::deque<std::function<void()>> async_tasks_;
+    bool async_stop_ = false;
+    std::thread async_worker_thread_;
+
+    struct CompletedMonitorRestart {
+        bool ok = false;
+        LvmConfig applied_cfg{};
+        uint64_t req_ms = 0;
+    };
+    std::mutex completed_mu_;
+    std::vector<CompletedMonitorRestart> completed_restarts_;
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    struct CompletedUllcStart {
+        int slot_idx = -1;  // -1 = standalone ullc_engine_, 0..8 = grid_slots_[slot_idx]
+        uint64_t gen = 0;
+        bool ok = false;
+        bool tile_preview_mode = false;
+        DiscoveredUllcCamera cam{};
+        std::unique_ptr<ullc::UllcD3d11ReceiverEngine> engine;
+    };
+    std::vector<CompletedUllcStart> completed_ullc_starts_;
+    uint64_t ullc_async_gen_ = 0;
+#endif
 
 #if defined(LVM_HAS_COLOR_MATCH)
     ullc::UllcSharedColorMatchRegistry color_match_reg_;
