@@ -88,6 +88,9 @@ public:
         return LVM_ERR_UNSUPPORTED;
     }
 
+    // ARCH-03: Pipeline Profile (0 = Stage ULL <= 20 ms, 1 = Broadcast HQ <= 100 ms).
+    virtual LvmErrorCode set_pipeline_profile(uint8_t /*profile*/) { return LVM_OK; }
+
     virtual BackendTelemetry collect_telemetry() const = 0;
 };
 

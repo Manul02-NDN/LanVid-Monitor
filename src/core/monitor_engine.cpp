@@ -642,6 +642,12 @@ LvmErrorCode MonitorEngine::set_source_tally(const std::string& source_id, uint8
     return backend_->set_source_tally(source_id, tally_state, lease_epoch, flags);
 }
 
+LvmErrorCode MonitorEngine::set_pipeline_profile(uint8_t profile) {
+    std::lock_guard<std::mutex> blk(backend_mu_);
+    if (!backend_) return LVM_OK;
+    return backend_->set_pipeline_profile(profile);
+}
+
 void MonitorEngine::set_event_callback(LvmEventCallback cb, void* user_data) {
     events_.set_callback(cb, user_data);
 }

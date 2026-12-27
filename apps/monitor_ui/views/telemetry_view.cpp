@@ -442,6 +442,65 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
                 if (cbs.on_chronosync_mode_changed) cbs.on_chronosync_mode_changed(csmode);
             }
         }
+
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+
+        // 7. ARCH-03 Pipeline Profile (Stage ULL <= 20 ms vs Broadcast HQ <= 100 ms FP16)
+        {
+            char pp_sub[160];
+            if (state.pipeline_profile == 1) {
+                std::snprintf(pp_sub, sizeof(pp_sub),
+                              state.lang == UiLang::Uk
+                                  ? "FP16 пост-обробка + Micro-ARQ (затримка відео: %.1f мс)"
+                                  : "FP16 post-loop + Micro-ARQ (video delay: %.1f ms)",
+                              double(state.effective_video_delay_us) / 1000.0);
+            } else {
+                std::snprintf(pp_sub, sizeof(pp_sub),
+                              state.lang == UiLang::Uk
+                                  ? "Мінімальна затримка без буфера lookahead (%.1f мс)"
+                                  : "Ultra-low latency with zero lookahead (%.1f ms)",
+                              double(state.effective_video_delay_us) / 1000.0);
+            }
+            draw_setting_row_header(
+                state.lang == UiLang::Uk ? "Профіль конвеєра" : "Pipeline Profile",
+                pp_sub, pal, fonts);
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            const char* pp_labels_uk[2] = {
+                "Сцена / Ультранизька затримка (<= 20 мс)",
+                "Ефір HQ / Макс. якість (<= 100 мс)"
+            };
+            const char* pp_labels_en[2] = {
+                "Stage / Ultra-Low Latency (<= 20 ms)",
+                "Broadcast HQ / Max Quality (<= 100 ms)"
+            };
+            const char** pp_labels = (state.lang == UiLang::Uk) ? pp_labels_uk : pp_labels_en;
+            const int cur_pp = (state.pipeline_profile != 0) ? 1 : 0;
+            ImGui::SetNextItemWidth(iw);
+            if (ImGui::BeginCombo("##pipeline_profile_combo", pp_labels[cur_pp])) {
+                for (int pi = 0; pi < 2; ++pi) {
+                    if (ImGui::Selectable(pp_labels[pi], pi == cur_pp)) {
+                        state.pipeline_profile = pi;
+                        if (cbs.on_pipeline_profile_changed) cbs.on_pipeline_profile_changed(pi);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 8.0f));
+            bool gimbal_no_eis = state.gimbal_tripod_no_eis;
+            const char* gimbal_lbl = (state.lang == UiLang::Uk)
+                                         ? "На стабілізаторі / штативі (без EIS-кропу)"
+                                         : "Gimbal / Tripod (no EIS crop)";
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(pal.text_secondary, "%s", gimbal_lbl);
+            ImGui::SameLine(std::max(180.0f, 18.0f + iw - 38.0f));
+            if (studio_toggle("##toggle_gimbal_no_eis", &gimbal_no_eis, pal)) {
+                state.gimbal_tripod_no_eis = gimbal_no_eis;
+                if (cbs.on_gimbal_tripod_changed) cbs.on_gimbal_tripod_changed(gimbal_no_eis);
+            }
+        }
     }
     end_studio_card();
     ImGui::EndGroup();

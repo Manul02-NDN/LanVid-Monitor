@@ -92,6 +92,7 @@ LvmErrorCode DirectReceiverBackend::start(const LvmConfig& cfg, FrameMailbox* ma
     }
 
     lv_receiver_set_volume(handle, std::clamp(cfg.audio_volume, 0.0f, 1.5f));
+    lv_receiver_set_pipeline_profile(handle, pipeline_profile_.load(std::memory_order_relaxed));
     lv_receiver_set_video_callback(handle, &DirectReceiverBackend::video_cb_trampoline, this);
     lv_receiver_set_audio_callback(handle, &DirectReceiverBackend::audio_cb_trampoline, this);
 
@@ -335,6 +336,16 @@ LvmErrorCode DirectReceiverBackend::set_audio_target_ms(double target_ms) {
 void DirectReceiverBackend::set_audio_volume(float volume) {
     std::lock_guard<std::mutex> lk(handle_mu_);
     if (rx_) lv_receiver_set_volume(rx_, std::clamp(volume, 0.0f, 1.5f));
+}
+
+LvmErrorCode DirectReceiverBackend::set_pipeline_profile(uint8_t profile) {
+    const uint8_t p = (profile != 0u) ? 1u : 0u;
+    pipeline_profile_.store(p, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(handle_mu_);
+    if (rx_) {
+        lv_receiver_set_pipeline_profile(rx_, p);
+    }
+    return LVM_OK;
 }
 
 int DirectReceiverBackend::pop_audio_pcm16(int16_t* stereo_out, int num_frames) {

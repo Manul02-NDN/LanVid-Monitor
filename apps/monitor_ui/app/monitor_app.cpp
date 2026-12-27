@@ -180,6 +180,8 @@ void MonitorApp::save_ui_prefs() const {
     out << "color_master_sid=" << state_.color_master_stream_id << "\n";
     out << "color_allow_phys=" << (state_.color_allow_physical ? 1 : 0) << "\n";
     out << "chronosync_mode=" << state_.chronosync_mode << "\n";
+    out << "pipeline_profile=" << state_.pipeline_profile << "\n";
+    out << "gimbal_tripod_no_eis=" << (state_.gimbal_tripod_no_eis ? 1 : 0) << "\n";
     if (!state_.selected_ullc_uuid.empty()) {
         out << "selected_ullc_uuid=" << state_.selected_ullc_uuid << "\n";
     }
@@ -229,6 +231,10 @@ void MonitorApp::load_ui_prefs() {
             state_.color_allow_physical = (v != "0");
         } else if (k == "chronosync_mode") {
             state_.chronosync_mode = (std::atoi(v.c_str()) == 1) ? 1 : 0;
+        } else if (k == "pipeline_profile") {
+            state_.pipeline_profile = (std::atoi(v.c_str()) == 1) ? 1 : 0;
+        } else if (k == "gimbal_tripod_no_eis") {
+            state_.gimbal_tripod_no_eis = (v == "1");
         } else if (k.rfind("vcam_enabled_", 0) == 0) {
             const int idx = std::atoi(k.c_str() + std::strlen("vcam_enabled_"));
             if (idx >= 0 && size_t(idx) < kMaxGridSlots) {
@@ -341,6 +347,58 @@ void MonitorApp::set_chronosync_mode(int mode, uint64_t now_ms) {
                           : (state_.lang == UiLang::Uk ? "ChronoSync: Ultra-Low Solo (0 мс)"
                                                        : "ChronoSync: Ultra-Low Solo (0 ms)"),
                       now_ms);
+}
+
+void MonitorApp::set_pipeline_profile(int profile, uint64_t now_ms) {
+    const int clamped = (profile != 0) ? 1 : 0;
+    const bool changed = (state_.pipeline_profile != clamped);
+    state_.pipeline_profile = clamped;
+    monitor_.set_pipeline_profile(static_cast<uint8_t>(clamped ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL));
+    save_ui_prefs();
+
+#if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
+    if (changed) {
+        if (ullc_engine_ && !state_.selected_ullc_uuid.empty()) {
+            for (const auto& cam : state_.ullc_cameras) {
+                if (cam.uuid == state_.selected_ullc_uuid) {
+                    stop_current_ullc(false);
+                    start_ullc_for_camera(cam);
+                    break;
+                }
+            }
+        }
+        if (is_grid_view_mode(state_.view_mode)) {
+            stop_all_grid_tiles(false);
+            sync_grid_receivers();
+        }
+    }
+#else
+    (void)changed;
+#endif
+
+    state_.show_toast(
+        state_.pipeline_profile == 1
+            ? (state_.lang == UiLang::Uk ? "Профіль: Ефір HQ / Макс. якість (<= 100 мс)"
+                                         : "Profile: Broadcast HQ / Max Quality (<= 100 ms)")
+            : (state_.lang == UiLang::Uk ? "Профіль: Сцена / Ультранизька затримка (<= 20 мс)"
+                                         : "Profile: Stage / Ultra-Low Latency (<= 20 ms)"),
+        now_ms);
+    lv_diag_record(0u, LV_DIAG_DOM_VIDEO_RX, LV_DIAG_EVT_LIFECYCLE,
+                   static_cast<int64_t>(state_.pipeline_profile), 1);
+}
+
+void MonitorApp::set_gimbal_tripod_no_eis(bool enabled, uint64_t now_ms) {
+    state_.gimbal_tripod_no_eis = enabled;
+    save_ui_prefs();
+    state_.show_toast(
+        enabled
+            ? (state_.lang == UiLang::Uk ? "На стабілізаторі / штативі (без EIS-кропу): Увімк."
+                                         : "Gimbal / Tripod (no EIS crop): ON")
+            : (state_.lang == UiLang::Uk ? "На стабілізаторі / штативі (без EIS-кропу): Вимк."
+                                         : "Gimbal / Tripod (no EIS crop): OFF"),
+        now_ms);
+    lv_diag_record(0u, LV_DIAG_DOM_VIDEO_RX, LV_DIAG_EVT_LIFECYCLE,
+                   enabled ? 1 : 0, 2);
 }
 
 void MonitorApp::set_image_profile(int profile, uint64_t now_ms) {
@@ -643,6 +701,9 @@ void MonitorApp::start_ullc_for_camera(const DiscoveredUllcCamera& cam) {
     ucfg.obs_required_luid = d3d_adapter_luid_;
     ucfg.is_obs_host = false;
     ucfg.tile_preview_mode = false;  // Standalone Solo view = full 1080p
+    ucfg.pipeline_profile = static_cast<uint8_t>(
+        state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
+    ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
     ucfg.compute_slot_hash = ullc_audit_hash_;
 
     state_.selected_ullc_uuid = cam.uuid;
@@ -803,6 +864,9 @@ void MonitorApp::sync_monitor_tally_states() {
             ucfg.obs_required_luid   = d3d_adapter_luid_;
             ucfg.is_obs_host         = false;
             ucfg.tile_preview_mode   = want_preview;
+            ucfg.pipeline_profile    = static_cast<uint8_t>(
+                state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
+            ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
             ucfg.compute_slot_hash   = ullc_audit_hash_;
             enqueue_async_task([this, idx = int(i), cam, ucfg, gen, old_eng = std::move(old_eng)]() mutable {
                 if (old_eng) {
@@ -1017,6 +1081,9 @@ void MonitorApp::sync_grid_receivers() {
             ucfg.is_obs_host         = false;
             ucfg.rans_worker_threads = worker_threads;
             ucfg.tile_preview_mode   = want_preview;  // ARCH-02B V2-04: 960x540 tile preview (< 220 MB VRAM for 9 streams!)
+            ucfg.pipeline_profile    = static_cast<uint8_t>(
+                state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
+            ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
             ucfg.compute_slot_hash   = ullc_audit_hash_;
 
             enqueue_async_task([this, idx = int(i), cam, ucfg, gen]() {
@@ -2530,9 +2597,13 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         if (is_grid_view_mode(state_.view_mode)) {
             (void)monitor_.set_multiview_enabled(true);
         }
+        (void)monitor_.set_pipeline_profile(static_cast<uint8_t>(
+            state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL));
     } else {
         // ARCH-02B V2-05: Launch monitor_.start() off the UI thread so startup never blocks UI!
-        enqueue_async_task([this, cfg]() {
+        const uint8_t init_profile = static_cast<uint8_t>(
+            state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
+        enqueue_async_task([this, cfg, init_profile]() {
             LvmConfig applied = cfg;
             int rc = monitor_.start(cfg);
             if (rc != LVM_OK) {
@@ -2540,6 +2611,7 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
                 applied.video_port = 0;
                 rc = monitor_.start(applied);
             }
+            (void)monitor_.set_pipeline_profile(init_profile);
             CompletedMonitorRestart res{};
             res.ok = (rc == LVM_OK);
             res.applied_cfg = applied;
@@ -2587,6 +2659,9 @@ bool MonitorApp::init(SDL_Window* window, SDL_Renderer* renderer, const AppLaunc
         ucfg.visible_height = 1080;
         ucfg.obs_required_luid = d3d_adapter_luid_;
         ucfg.is_obs_host = false;
+        ucfg.pipeline_profile = static_cast<uint8_t>(
+            state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL);
+        ucfg.output_fp16_surface = (state_.pipeline_profile == LV_PROFILE_BROADCAST_HQ);
         ucfg.compute_slot_hash = opts.ullc_audit_hash;
         if (ullc_engine_->start(ucfg)) {
             ullc_engine_->set_obs_tally_state(2u);
@@ -3071,12 +3146,25 @@ void MonitorApp::refresh_backend_state(uint64_t now_ms) {
             state_.ullc_wifi_link_grade = ust.wifi_link_grade;
             state_.ullc_tally_state = ust.effective_tally ? 2u : (ust.obs_tally_state == 1u ? 1u : 0u);
             if (tally_arb_open_ && tally_arb_.view) {
+                const uint64_t now_ns = monotonic_now_ns();
+                const uint32_t solo_slot = ullc_engine_
+                                               ? 0u
+                                               : uint32_t(std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1));
+                const uint32_t eff_delay_us =
+                    (ust.effective_video_delay_us > 0u)
+                        ? ust.effective_video_delay_us
+                        : static_cast<uint32_t>(std::clamp(ust.estimated_photon_to_obs_ms * 1000.0, 0.0, 120000.0));
+                state_.effective_video_delay_us = eff_delay_us;
+                if (active_solo_sid != 0u) {
+                    const uint32_t arb_slot = lv_tally_arb_slot_for_stream(tally_arb_.view, active_solo_sid);
+                    lv_tally_arb_write_video_delay(
+                        tally_arb_.view, arb_slot, eff_delay_us,
+                        static_cast<uint8_t>(state_.pipeline_profile ? LV_PROFILE_BROADCAST_HQ : LV_PROFILE_STAGE_ULL),
+                        now_ns);
+                }
                 LvTallyArbShm arb_snap{};
                 if (lv_tally_arb_read_snapshot(tally_arb_.view, &arb_snap)) {
-                    const uint32_t solo_slot = ullc_engine_
-                                                   ? 0u
-                                                   : uint32_t(std::clamp(state_.solo_tile_index, 0, int(kMaxGridSlots) - 1));
-                    state_.ullc_tally_state = lv_tally_arb_resolve_stream(&arb_snap, solo_slot, monotonic_now_ns());
+                    state_.ullc_tally_state = lv_tally_arb_resolve_stream(&arb_snap, solo_slot, now_ns);
                 }
             }
 
@@ -3562,6 +3650,12 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         };
         tcbs.on_chronosync_mode_changed = [&](int mode) {
             set_chronosync_mode(mode, now_ms);
+        };
+        tcbs.on_pipeline_profile_changed = [&](int prof) {
+            set_pipeline_profile(prof, now_ms);
+        };
+        tcbs.on_gimbal_tripod_changed = [&](bool en) {
+            set_gimbal_tripod_no_eis(en, now_ms);
         };
         tcbs.on_diag_toggle = [&](bool enabled) {
             lv_diag_set_policy_enabled(enabled ? 1 : 0);

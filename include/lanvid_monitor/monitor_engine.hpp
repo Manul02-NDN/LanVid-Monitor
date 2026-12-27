@@ -247,6 +247,9 @@ public:
                          uint32_t lease_epoch, uint8_t flags = 0u) {
         return lvm_set_source_tally(handle_, source_id.c_str(), tally_state, lease_epoch, flags);
     }
+    int set_pipeline_profile(uint8_t profile) {
+        return lvm_set_pipeline_profile(handle_, profile);
+    }
 
     LvmTelemetry telemetry() const {
         LvmTelemetry t{};

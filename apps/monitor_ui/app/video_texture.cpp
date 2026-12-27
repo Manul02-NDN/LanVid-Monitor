@@ -274,8 +274,13 @@ bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverE
             !shared_tex_[slot]) {
             return false;
         }
+        D3D11_TEXTURE2D_DESC tdesc{};
+        shared_tex_[slot]->GetDesc(&tdesc);
+        const bool slot_is_fp16 = (desc.kmt_pixel_format == 1u) ||
+                                  (desc.dxgi_format == static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT)) ||
+                                  (tdesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
         D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-        srvd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        srvd.Format = slot_is_fp16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
         srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         srvd.Texture2D.MipLevels = 1;
         if (FAILED(dev->CreateShaderResourceView(shared_tex_[slot], &srvd, &shared_srv_[slot])) ||
@@ -289,6 +294,8 @@ bool VideoTexture::update_ullc_d3d11(ID3D11Device* dev, ullc::UllcD3d11ReceiverE
 
     active_srv_ = shared_srv_[slot];
     active_kmt_handle_ = kmt_h;
+    is_fp16_ = (desc.kmt_pixel_format == 1u) ||
+               (desc.dxgi_format == static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT));
     width_ = int(desc.width);
     height_ = int(desc.height);
     last_seq_ = desc.frame_seq;
@@ -319,6 +326,7 @@ void VideoTexture::swap(VideoTexture& other) noexcept {
     std::swap(pixel_format_, other.pixel_format_);
     std::swap(last_seq_, other.last_seq_);
     std::swap(has_frame_, other.has_frame_);
+    std::swap(is_fp16_, other.is_fp16_);
 }
 
 void VideoTexture::clear() {
@@ -352,6 +360,7 @@ void VideoTexture::destroy() {
     pixel_format_ = -1;
     last_seq_ = 0;
     has_frame_ = false;
+    is_fp16_ = false;
 }
 
 }  // namespace lvm::ui

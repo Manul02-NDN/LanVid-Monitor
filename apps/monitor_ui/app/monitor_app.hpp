@@ -135,6 +135,8 @@ private:
     void drain_async_completions(uint64_t now_ms);
     void publish_chronosync_mode_to_shm();
     void set_chronosync_mode(int mode, uint64_t now_ms);
+    void set_pipeline_profile(int profile, uint64_t now_ms);
+    void set_gimbal_tripod_no_eis(bool enabled, uint64_t now_ms);
     void set_image_profile(int profile, uint64_t now_ms);
     void export_diagnostics_file(uint64_t now_ms);
     void collect_studio_diagnostics_bundle(uint64_t now_ms);

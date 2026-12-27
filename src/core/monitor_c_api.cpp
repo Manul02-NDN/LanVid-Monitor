@@ -280,6 +280,11 @@ int lvm_set_source_tally(LvmMonitorHandle* handle, const char* source_id,
     return int(handle->engine->set_source_tally(source_id, tally_state, lease_epoch, flags));
 }
 
+int lvm_set_pipeline_profile(LvmMonitorHandle* handle, uint8_t profile) {
+    if (!handle || !handle->engine) return LVM_ERR_INVALID_ARG;
+    return int(handle->engine->set_pipeline_profile(profile));
+}
+
 void lvm_set_event_callback(LvmMonitorHandle* handle, LvmEventCallback cb, void* user_data) {
     if (handle && handle->engine) handle->engine->set_event_callback(cb, user_data);
 }

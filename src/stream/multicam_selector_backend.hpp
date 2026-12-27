@@ -64,6 +64,7 @@ public:
     void release_source_frame(const std::string& source_id, LvmFrameLease lease) override;
     LvmErrorCode set_source_tally(const std::string& source_id, uint8_t tally_state,
                                   uint32_t lease_epoch, uint8_t flags = 0u) override;
+    LvmErrorCode set_pipeline_profile(uint8_t profile) override;
 
     BackendTelemetry collect_telemetry() const override;
 
@@ -233,6 +234,7 @@ private:
     std::atomic<bool> stop_demux_{false};
     std::atomic<bool> running_{false};
     std::atomic<uint16_t> bound_video_port_{0};
+    std::atomic<uint8_t> pipeline_profile_{0u};
     std::atomic<uint16_t> bound_tally_port_{0};
     std::atomic<uint64_t> last_decoded_frame_us_{0};
     std::atomic<float> audio_peak_dbfs_{-120.0f};

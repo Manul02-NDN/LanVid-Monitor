@@ -403,6 +403,7 @@ bool MultiCamSelectorBackend::restart_internal_receiver_locked() {
     LvReceiverHandle* h = lv_receiver_create();
     if (!h) return false;
     lv_receiver_set_volume(h, audio_volume_);
+    lv_receiver_set_pipeline_profile(h, pipeline_profile_.load(std::memory_order_relaxed));
     lv_receiver_set_video_callback(h, &MultiCamSelectorBackend::video_cb_trampoline, this);
     lv_receiver_set_audio_callback(h, &MultiCamSelectorBackend::audio_cb_trampoline, this);
 
@@ -1568,6 +1569,16 @@ void MultiCamSelectorBackend::set_audio_volume(float volume) {
     std::lock_guard<std::mutex> rlk(rx_mu_);
     audio_volume_ = std::clamp(volume, 0.0f, 1.5f);
     if (rx_) lv_receiver_set_volume(rx_, audio_volume_);
+}
+
+LvmErrorCode MultiCamSelectorBackend::set_pipeline_profile(uint8_t profile) {
+    const uint8_t p = (profile != 0u) ? 1u : 0u;
+    pipeline_profile_.store(p, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> rlk(rx_mu_);
+    if (rx_) {
+        lv_receiver_set_pipeline_profile(rx_, p);
+    }
+    return LVM_OK;
 }
 
 LvmErrorCode MultiCamSelectorBackend::set_source_tally(const std::string& source_id,

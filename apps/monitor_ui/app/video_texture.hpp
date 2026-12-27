@@ -85,6 +85,7 @@ public:
     int height() const noexcept { return height_; }
     uint64_t last_seq() const noexcept { return last_seq_; }
     uint32_t active_shared_kmt_handle() const noexcept { return active_kmt_handle_; }
+    bool is_fp16() const noexcept { return is_fp16_; }
 
 private:
     SDL_Texture* tex_ = nullptr;
@@ -107,6 +108,7 @@ private:
     int32_t pixel_format_ = -1;
     uint64_t last_seq_ = 0;
     bool has_frame_ = false;
+    bool is_fp16_ = false;
 };
 
 }  // namespace lvm::ui

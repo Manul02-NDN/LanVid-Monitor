@@ -231,10 +231,13 @@ struct AppState {
     bool diag_qwave_stopped = false;
     uint64_t ullc_cam_tx_frames = 0;
 
-    // ARCH-02B/02CD: ChronoSync Playout Horizon, Image Profile & Sovereign Flight Recorder state
-    int chronosync_mode = 0;  // 0 = LV_CHRONOSYNC_MODE_GENLOCK, 1 = LV_CHRONOSYNC_MODE_ULTRA_LOW_SOLO
+    // ARCH-02B/02CD/03: ChronoSync Playout Horizon, Pipeline Profile, EIS toggle, Image Profile & Flight Recorder
+    int chronosync_mode = 0;       // 0 = LV_CHRONOSYNC_MODE_GENLOCK, 1 = LV_CHRONOSYNC_MODE_ULTRA_LOW_SOLO
     float chronosync_horizon_ms = 0.0f;
-    int image_profile = 0;    // 0 = Clean Picture / Low-Light (Auto 3DNR), 1 = Studio / Max Sharpness, 2 = Hardware HEVC
+    int pipeline_profile = 0;      // 0 = Stage ULL (<= 20 ms), 1 = Broadcast HQ (<= 100 ms, FP16)
+    bool gimbal_tripod_no_eis = false;  // Gimbal / Tripod (no EIS crop)
+    uint32_t effective_video_delay_us = 0u;
+    int image_profile = 0;         // 0 = Clean Picture / Low-Light (Auto 3DNR), 1 = Studio / Max Sharpness, 2 = Hardware HEVC
     bool flight_diag_enabled = true;
     uint64_t flight_diag_events = 0;
     std::string flight_diag_last_export;

@@ -40,6 +40,7 @@ public:
     LvmErrorCode set_concealment_mode(LvmConcealmentMode mode) override;
     LvmErrorCode set_audio_target_ms(double target_ms) override;
     void set_audio_volume(float volume) override;
+    LvmErrorCode set_pipeline_profile(uint8_t profile) override;
 
     int pop_audio_pcm16(int16_t* stereo_out, int num_frames) override;
     bool supports_pcm_audio_pull() const override { return true; }
@@ -69,6 +70,7 @@ private:
     std::atomic<uint16_t> bound_port_{0};
     std::atomic<uint64_t> last_frame_us_{0};
     std::atomic<float> audio_peak_dbfs_{-120.0f};
+    std::atomic<uint8_t> pipeline_profile_{0u};
     uint64_t silence_late_baseline_ = 0;
     uint64_t last_restart_us_ = 0;
     bool tracking_silence_ = false;
