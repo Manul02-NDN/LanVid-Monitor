@@ -398,6 +398,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_SetWindowMinimumSize(window, 920, 580);
+#if defined(_WIN32)
+    if (HWND hwnd_ic = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))) {
+        HINSTANCE hi = GetModuleHandleW(nullptr);
+        if (HICON hb = static_cast<HICON>(LoadImageW(hi, L"IDI_ICON1", IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR)))
+            SendMessageW(hwnd_ic, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hb));
+        if (HICON hs = static_cast<HICON>(LoadImageW(hi, L"IDI_ICON1", IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR)))
+            SendMessageW(hwnd_ic, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hs));
+    }
+#endif
 
     SDL_Renderer* renderer = nullptr;
     bool using_native_d3d11 = false;
