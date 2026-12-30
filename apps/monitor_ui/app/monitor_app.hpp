@@ -142,6 +142,10 @@ private:
     void collect_studio_diagnostics_bundle(uint64_t now_ms);
     void pick_snapshot_folder(uint64_t now_ms);
     void open_snapshot_folder(uint64_t now_ms);
+    void open_camera_preset_dialog(uint64_t now_ms);
+    void save_camera_preset_as_dialog(uint64_t now_ms);
+    bool load_camera_preset_from_path(const std::string& utf8_path, uint64_t now_ms);
+    void update_window_title() const;
     void* native_window_hwnd() const noexcept;
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)

@@ -34,15 +34,99 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
     if (fonts.medium) ImGui::PopFont();
 
     // Subtle "Monitor" tag next to LanVid (hide on very compact windows < 760 px)
+    float brand_end_x = left_x + 30.0f + bsz.x + 8.0f;
     if (win_w >= 760.0f) {
         if (fonts.small) ImGui::PushFont(fonts.small);
         const char* sub_tag = "Monitor";
         const ImVec2 ssz = ImGui::CalcTextSize(sub_tag);
-        const ImVec2 tp0(left_x + 30.0f + bsz.x + 8.0f, cy - (ssz.y + 4.0f) * 0.5f);
+        const ImVec2 tp0(brand_end_x, cy - (ssz.y + 4.0f) * 0.5f);
         const ImVec2 tp1(tp0.x + ssz.x + 12.0f, tp0.y + ssz.y + 4.0f);
         dl->AddRectFilled(tp0, tp1, to_u32(pal.bg_pill_track), 6.0f);
         dl->AddText(ImVec2(tp0.x + 6.0f, tp0.y + 2.0f), to_u32(pal.text_secondary), sub_tag);
+        brand_end_x = tp1.x + 10.0f;
         if (fonts.small) ImGui::PopFont();
+    }
+
+    // ---- Visible Top-Bar File Menu ("Файли ▾") + Quick Snapshot Button ("Знімок") ----
+    float files_end_x = brand_end_x;
+    {
+        const float fbtn_h = 28.0f;
+        const char* files_lbl = (state.lang == UiLang::Uk) ? "Файли v" : "Files v";
+        const ImVec2 flsz = ImGui::CalcTextSize(files_lbl);
+        const float files_w = flsz.x + 18.0f;
+        const ImVec2 fa(files_end_x, cy - fbtn_h * 0.5f);
+        const ImVec2 fb(fa.x + files_w, fa.y + fbtn_h);
+        ImGui::SetCursorScreenPos(fa);
+        if (ImGui::InvisibleButton("##topbar_files_btn", ImVec2(files_w, fbtn_h))) {
+            ImGui::OpenPopup("##topbar_files_menu");
+        }
+        const bool fhov = ImGui::IsItemHovered();
+        const bool fopen = ImGui::IsPopupOpen("##topbar_files_menu");
+        if (fhov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        dl->AddRectFilled(fa, fb, to_u32((fhov || fopen) ? pal.bg_pill_active : pal.bg_pill_track), 7.5f);
+        dl->AddRect(fa, fb, to_u32(fopen ? pal.accent_blue : pal.border), 7.5f);
+        dl->AddText(ImVec2(fa.x + 9.0f, cy - flsz.y * 0.5f),
+                    to_u32((fhov || fopen) ? pal.text_primary : pal.text_secondary), files_lbl);
+        files_end_x = fb.x + 6.0f;
+
+        // Quick 1-click Snapshot button next to Files menu (on windows >= 860 px)
+        if (win_w >= 860.0f) {
+            const char* snap_lbl = (state.lang == UiLang::Uk) ? "Знімок (S)" : "Snapshot (S)";
+            const ImVec2 snsz = ImGui::CalcTextSize(snap_lbl);
+            const float snap_w = snsz.x + 16.0f;
+            const ImVec2 sa(files_end_x, cy - fbtn_h * 0.5f);
+            const ImVec2 sb(sa.x + snap_w, sa.y + fbtn_h);
+            ImGui::SetCursorScreenPos(sa);
+            if (ImGui::InvisibleButton("##topbar_snap_btn", ImVec2(snap_w, fbtn_h))) {
+                if (cbs.on_save_snapshot) cbs.on_save_snapshot();
+            }
+            const bool shov = ImGui::IsItemHovered();
+            if (shov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            dl->AddRectFilled(sa, sb, to_u32(shov ? pal.accent_blue_bg : pal.bg_pill_track), 7.5f);
+            dl->AddRect(sa, sb, to_u32(shov ? pal.accent_blue : pal.border), 7.5f);
+            dl->AddText(ImVec2(sa.x + 8.0f, cy - snsz.y * 0.5f),
+                        to_u32(shov ? pal.accent_blue_text : pal.text_secondary), snap_lbl);
+            files_end_x = sb.x + 8.0f;
+        }
+
+        // Top-Z-Layer Files Popup Menu
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 9.0f));
+        if (ImGui::BeginPopup("##topbar_files_menu")) {
+            const bool uk = (state.lang == UiLang::Uk);
+            if (ImGui::MenuItem(uk ? "Зробити знімок кадру" : "Take Frame Snapshot", "S / Ctrl+S")) {
+                if (cbs.on_save_snapshot) cbs.on_save_snapshot();
+            }
+            if (ImGui::MenuItem(uk ? "Відкрити папку знімків у Провіднику" : "Open Snapshots Folder in Explorer")) {
+                if (cbs.on_open_snapshot_dir) cbs.on_open_snapshot_dir();
+            }
+            if (ImGui::MenuItem(uk ? "Змінити папку знімків..." : "Change Snapshots Folder...")) {
+                if (cbs.on_pick_snapshot_dir) cbs.on_pick_snapshot_dir();
+            }
+            if (!state.snapshot_dir.empty()) {
+                if (fonts.small) ImGui::PushFont(fonts.small);
+                ImGui::TextColored(pal.text_muted, "  %s", state.snapshot_dir.c_str());
+                if (fonts.small) ImGui::PopFont();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem(uk ? "Відкрити конфігурацію камер (.lvmon)..." : "Open Camera Preset (.lvmon)...", "Ctrl+O")) {
+                if (cbs.on_open_camera_preset) cbs.on_open_camera_preset();
+            }
+            if (ImGui::MenuItem(uk ? "Зберегти конфігурацію камер як..." : "Save Camera Preset As...", "Ctrl+Shift+S")) {
+                if (cbs.on_save_camera_preset_as) cbs.on_save_camera_preset_as();
+            }
+            if (!state.active_preset_name.empty()) {
+                if (fonts.small) ImGui::PushFont(fonts.small);
+                ImGui::TextColored(pal.accent_blue_text, uk ? "  Профіль: %s" : "  Preset: %s",
+                                   state.active_preset_name.c_str());
+                if (fonts.small) ImGui::PopFont();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem(uk ? "Експорт звіту діагностики (.lvdiag)..." : "Export Diagnostics Report (.lvdiag)...")) {
+                if (cbs.on_export_diagnostics) cbs.on_export_diagnostics();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar();
     }
 
     // ---- Center: Segmented Navigation Pill Bar (Монітор | Джерела | Моніторинг) ----
@@ -73,7 +157,7 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
         pill_w += tab_widths[i];
     }
 
-    const float left_guard = (win_w >= 760.0f) ? (left_x + 165.0f) : (left_x + 38.0f + bsz.x);
+    const float left_guard = files_end_x + 8.0f;
     const float pill_x = std::max(left_guard, p0.x + (win_w - pill_w) * 0.5f);
     const float pill_y = cy - tab_h * 0.5f;
     dl->AddRectFilled(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + tab_h),

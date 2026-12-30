@@ -351,4 +351,93 @@ bool ConfigStore::save(const std::string& path, const LvmConfig& cfg) {
     return true;
 }
 
+bool ConfigStore::save_camera_preset(const std::string& utf8_path, const MonitorCameraPreset& preset) {
+    if (utf8_path.empty()) return false;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path target = lanvid::fs::utf8_to_path(utf8_path);
+    if (target.has_parent_path()) {
+        fs::create_directories(target.parent_path(), ec);
+    }
+
+    std::ostringstream os;
+    os << "{\n";
+    os << "  \"format\": \"LVMON_CAMERA_PRESET_V1\",\n";
+    os << "  \"view_mode\": \"" << json_escape(preset.view_mode) << "\",\n";
+    os << "  \"solo_tile_index\": " << preset.solo_tile_index << ",\n";
+    os << "  \"snapshot_dir\": \"" << json_escape(preset.snapshot_dir) << "\",\n";
+    os << "  \"mode\": " << preset.config.mode << ",\n";
+    os << "  \"bind_ip\": \"" << json_escape(preset.config.bind_ip) << "\",\n";
+    os << "  \"video_port\": " << preset.config.video_port << ",\n";
+    os << "  \"tally_port\": " << preset.config.tally_port << ",\n";
+    os << "  \"device_name\": \"" << json_escape(preset.config.device_name) << "\",\n";
+    os << "  \"output_format\": " << preset.config.output_format << ",\n";
+    os << "  \"preferred_source_id\": \"" << json_escape(preset.config.preferred_source_id) << "\",\n";
+    os << "  \"pinned_sender_ip\": \"" << json_escape(preset.config.pinned_sender_ip) << "\",\n";
+    os << "  \"audio_volume\": " << preset.config.audio_volume << ",\n";
+    os << "  \"audio_muted\": " << (preset.config.audio_muted ? "true" : "false") << ",\n";
+    for (size_t i = 0; i < 9u; ++i) {
+        os << "  \"slot_pin_" << i << "\": \"" << json_escape(preset.slot_pins[i]) << "\",\n";
+        os << "  \"vcam_enabled_" << i << "\": " << (preset.vcam_enabled[i] ? "true" : "false")
+           << (i + 1u < 9u ? ",\n" : "\n");
+    }
+    os << "}\n";
+
+    const fs::path tmp = lanvid::fs::utf8_to_path(utf8_path + ".tmp");
+    std::ofstream out = lanvid::fs::open_ofstream_utf8(utf8_path + ".tmp", std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+    const std::string payload = os.str();
+    out.write(payload.data(), std::streamsize(payload.size()));
+    out.flush();
+    if (!out.good()) {
+        out.close();
+        fs::remove(tmp, ec);
+        return false;
+    }
+    out.close();
+    fs::remove(target, ec);
+    ec.clear();
+    fs::rename(tmp, target, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+bool ConfigStore::load_camera_preset(const std::string& utf8_path, MonitorCameraPreset& out_preset) {
+    if (utf8_path.empty()) return false;
+    std::ifstream in = lanvid::fs::open_ifstream_utf8(utf8_path, std::ios::binary);
+    if (!in.is_open()) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+
+    // First reuse flat JSON parser for all LvmConfig fields
+    if (!deserialize_json(text, out_preset.config)) return false;
+
+    std::unordered_map<std::string, JsonValue> kv;
+    if (!parse_flat_object(text, kv)) return false;
+    if (auto it = kv.find("view_mode"); it != kv.end() && it->second.kind == JsonValue::Kind::String) {
+        out_preset.view_mode = it->second.str;
+    }
+    if (auto it = kv.find("solo_tile_index"); it != kv.end() && it->second.kind == JsonValue::Kind::Number) {
+        out_preset.solo_tile_index = std::clamp(int(it->second.num), 0, 8);
+    }
+    if (auto it = kv.find("snapshot_dir"); it != kv.end() && it->second.kind == JsonValue::Kind::String) {
+        out_preset.snapshot_dir = it->second.str;
+    }
+    for (size_t i = 0; i < 9u; ++i) {
+        const std::string pk = "slot_pin_" + std::to_string(i);
+        if (auto it = kv.find(pk); it != kv.end() && it->second.kind == JsonValue::Kind::String) {
+            out_preset.slot_pins[i] = it->second.str;
+        }
+        const std::string vk = "vcam_enabled_" + std::to_string(i);
+        if (auto it = kv.find(vk); it != kv.end() && it->second.kind == JsonValue::Kind::Bool) {
+            out_preset.vcam_enabled[i] = it->second.boolean;
+        }
+    }
+    return true;
+}
+
 }  // namespace lvm

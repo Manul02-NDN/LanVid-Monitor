@@ -269,6 +269,7 @@ struct AppState {
     std::vector<LvmLanPeer> scanned_peers;
     std::string qr_uri;
     std::string snapshot_dir;
+    std::string active_preset_name;
 
     TelemetryHistory history;
     uint64_t last_sample_ms = 0;

@@ -19,6 +19,7 @@
 
 #include "common/lv_diag_flight_recorder.h"
 #include "common/studio_bundle_collector.hpp"
+#include "config/config_store.hpp"
 #include "theme/i18n.hpp"
 #include "views/monitor_view.hpp"
 #include "views/sources_view.hpp"
@@ -530,9 +531,101 @@ void MonitorApp::collect_studio_diagnostics_bundle(uint64_t now_ms) {
     }
 }
 
+void MonitorApp::update_window_title() const {
+    if (!window_) return;
+    std::string title = "LanVid Monitor";
+    if (!state_.active_preset_name.empty()) {
+        title += " — " + state_.active_preset_name;
+    }
+    SDL_SetWindowTitle(window_, title.c_str());
+}
+
+bool MonitorApp::load_camera_preset_from_path(const std::string& utf8_path, uint64_t now_ms) {
+    if (utf8_path.empty()) return false;
+    lvm::MonitorCameraPreset preset{};
+    preset.config = state_.config;
+    if (!lvm::ConfigStore::load_camera_preset(utf8_path, preset)) {
+        state_.show_toast(
+            state_.lang == UiLang::Uk ? "Не вдалося прочитати профіль камер" : "Failed to load camera preset",
+            now_ms, true);
+        return false;
+    }
+    state_.view_mode = parse_view_mode_pref(preset.view_mode);
+    if (is_grid_view_mode(state_.view_mode)) state_.preferred_grid_mode = state_.view_mode;
+    state_.solo_tile_index = std::clamp(preset.solo_tile_index, 0, int(kMaxGridSlots) - 1);
+    if (!preset.snapshot_dir.empty()) state_.snapshot_dir = preset.snapshot_dir;
+    for (size_t i = 0; i < kMaxGridSlots && i < preset.slot_pins.size(); ++i) {
+        state_.pinned_slot_keys[i] = preset.slot_pins[i];
+        persisted_vcam_enabled_[i] = preset.vcam_enabled[i];
+    }
+    const std::filesystem::path p = lanvid::fs::utf8_to_path(utf8_path);
+    state_.active_preset_name = lanvid::fs::path_to_utf8(p.filename());
+    update_window_title();
+    restart_with_config(preset.config, now_ms);
+    save_ui_prefs();
+    state_.show_toast(
+        (state_.lang == UiLang::Uk ? "Профіль камер завантажено: " : "Camera preset loaded: ") + state_.active_preset_name,
+        now_ms);
+    return true;
+}
+
+void MonitorApp::open_camera_preset_dialog(uint64_t now_ms) {
+    const std::filesystem::path dir = lanvid::fs::user_documents_dir("LanVid Monitor/Presets");
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string chosen = lanvid::fs::native_open_file_dialog(
+        native_window_hwnd(),
+        state_.lang == UiLang::Uk ? "Відкрити конфігурацію камер (.lvmon)" : "Open Camera Preset (.lvmon)",
+        lanvid::fs::path_to_utf8(dir),
+        { { "LanVid Monitor Preset (*.lvmon;*.json)", "*.lvmon;*.json" } },
+        "lvmon");
+    reset_imgui_mouse_after_modal();
+    if (!chosen.empty()) {
+        load_camera_preset_from_path(chosen, now_ms);
+    }
+}
+
+void MonitorApp::save_camera_preset_as_dialog(uint64_t now_ms) {
+    const std::filesystem::path dir = lanvid::fs::user_documents_dir("LanVid Monitor/Presets");
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string def_name = state_.active_preset_name.empty() ? "Studio_Cameras.lvmon" : state_.active_preset_name;
+    const std::string out_path = lanvid::fs::native_save_file_dialog(
+        native_window_hwnd(),
+        state_.lang == UiLang::Uk ? "Зберегти конфігурацію камер як..." : "Save Camera Preset As...",
+        lanvid::fs::path_to_utf8(dir),
+        def_name,
+        { { "LanVid Monitor Preset (*.lvmon)", "*.lvmon" }, { "JSON (*.json)", "*.json" } },
+        "lvmon");
+    reset_imgui_mouse_after_modal();
+    if (out_path.empty()) return;
+
+    lvm::MonitorCameraPreset preset{};
+    preset.config = state_.config;
+    preset.view_mode = view_mode_to_pref_str(state_.view_mode);
+    preset.solo_tile_index = state_.solo_tile_index;
+    preset.snapshot_dir = state_.snapshot_dir;
+    for (size_t i = 0; i < kMaxGridSlots && i < preset.slot_pins.size(); ++i) {
+        preset.slot_pins[i] = state_.pinned_slot_keys[i];
+        preset.vcam_enabled[i] = persisted_vcam_enabled_[i];
+    }
+    if (lvm::ConfigStore::save_camera_preset(out_path, preset)) {
+        const std::filesystem::path p = lanvid::fs::utf8_to_path(out_path);
+        state_.active_preset_name = lanvid::fs::path_to_utf8(p.filename());
+        update_window_title();
+        state_.show_toast(
+            (state_.lang == UiLang::Uk ? "Профіль камер збережено: " : "Camera preset saved: ") + state_.active_preset_name,
+            now_ms);
+    } else {
+        state_.show_toast(
+            state_.lang == UiLang::Uk ? "Не вдалося зберегти профіль камер" : "Failed to save camera preset",
+            now_ms, true);
+    }
+}
+
 void MonitorApp::export_diagnostics_file(uint64_t now_ms) {
     namespace fs = std::filesystem;
-    const fs::path dir = lanvid::fs::user_documents_dir("LanVid Monitor");
+    const fs::path dir = lanvid::fs::user_documents_dir("LanVid Monitor/Diagnostics");
     std::error_code ec;
     fs::create_directories(dir, ec);
 
@@ -2843,9 +2936,32 @@ void MonitorApp::handle_sdl_event(const SDL_Event& ev, uint64_t now_ms) {
     if (ev.type == SDL_EVENT_MOUSE_MOTION || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
         state_.last_mouse_move_ms = now_ms;
     }
+    if (ev.type == SDL_EVENT_DROP_FILE && ev.drop.data && *ev.drop.data) {
+        const std::string dropped_utf8(ev.drop.data);
+        const std::filesystem::path p = lanvid::fs::utf8_to_path(dropped_utf8);
+        std::string ext = lanvid::fs::path_to_utf8(p.extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (ext == ".lvmon" || ext == ".json") {
+            load_camera_preset_from_path(dropped_utf8, now_ms);
+        }
+        return;
+    }
     if (ev.type == SDL_EVENT_KEY_DOWN && !ImGui::GetIO().WantTextInput) {
         const SDL_Keycode key = ev.key.key;
         const bool mod_cmd = (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
+        const bool mod_shift = (ev.key.mod & SDL_KMOD_SHIFT) != 0;
+        if (mod_cmd && key == SDLK_O) {
+            open_camera_preset_dialog(now_ms);
+            return;
+        }
+        if (mod_cmd && mod_shift && key == SDLK_S) {
+            save_camera_preset_as_dialog(now_ms);
+            return;
+        }
+        if (mod_cmd && !mod_shift && key == SDLK_S) {
+            save_snapshot(now_ms);
+            return;
+        }
         if (key == SDLK_F) {
             set_fullscreen(!state_.fullscreen);
         } else if (key == SDLK_G && !mod_cmd) {
@@ -3532,6 +3648,12 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
             save_ui_prefs();
             state_.show_toast(tr(state_.lang, Str::ToastConfigSaved), now_ms);
         };
+        tcbs.on_save_snapshot = [&]() { save_snapshot(now_ms); };
+        tcbs.on_open_snapshot_dir = [&]() { open_snapshot_folder(now_ms); };
+        tcbs.on_pick_snapshot_dir = [&]() { pick_snapshot_folder(now_ms); };
+        tcbs.on_open_camera_preset = [&]() { open_camera_preset_dialog(now_ms); };
+        tcbs.on_save_camera_preset_as = [&]() { save_camera_preset_as_dialog(now_ms); };
+        tcbs.on_export_diagnostics = [&]() { export_diagnostics_file(now_ms); };
         render_top_bar(state_, pal, fonts_, tcbs);
     }
 

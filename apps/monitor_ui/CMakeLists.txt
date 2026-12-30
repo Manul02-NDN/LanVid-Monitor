@@ -81,7 +81,10 @@ set(LVM_UI_SOURCES
   views/telemetry_view.cpp
 )
 if(LVM_BUILD_SHARED)
-  list(APPEND LVM_UI_SOURCES "${CMAKE_SOURCE_DIR}/src/vcam/vcam_registry.cpp")
+  list(APPEND LVM_UI_SOURCES
+    "${CMAKE_SOURCE_DIR}/src/vcam/vcam_registry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/config/config_store.cpp"
+  )
 endif()
 
 add_executable(lanvid_monitor_app ${LVM_UI_SOURCES})
