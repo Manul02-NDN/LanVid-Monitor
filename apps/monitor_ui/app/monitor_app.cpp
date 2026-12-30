@@ -11,6 +11,11 @@
 #include <imgui.h>
 
 #include <lanvid/lanvid_sdk.h>
+#include <lanvid/fs_utf8.hpp>
+#include <lanvid/native_dialogs.hpp>
+#if defined(_WIN32)
+#include <shellapi.h>
+#endif
 
 #include "common/lv_diag_flight_recorder.h"
 #include "common/studio_bundle_collector.hpp"
@@ -74,15 +79,19 @@ ullc::UllcD3d11ReceiverEngine* MonitorApp::active_display_ullc_engine() const no
 
 namespace {
 
-std::string default_snapshot_path() {
+std::string default_snapshot_dir_utf8() {
     namespace fs = std::filesystem;
-    fs::path dir;
-#if defined(_WIN32)
-    if (const char* up = std::getenv("USERPROFILE"); up && *up) dir = fs::path(up) / "Pictures" / "LanVid Monitor";
-#else
-    if (const char* home = std::getenv("HOME"); home && *home) dir = fs::path(home) / "Pictures" / "LanVid Monitor";
-#endif
-    if (dir.empty()) dir = fs::current_path();
+    const fs::path dir = lanvid::fs::user_documents_dir("LanVid Monitor/Snapshots");
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return lanvid::fs::path_to_utf8(dir);
+}
+
+std::string build_snapshot_path(const std::string& custom_dir_utf8) {
+    namespace fs = std::filesystem;
+    fs::path dir = custom_dir_utf8.empty()
+        ? lanvid::fs::user_documents_dir("LanVid Monitor/Snapshots")
+        : lanvid::fs::utf8_to_path(custom_dir_utf8);
     std::error_code ec;
     fs::create_directories(dir, ec);
 
@@ -97,7 +106,16 @@ std::string default_snapshot_path() {
     std::snprintf(fname, sizeof(fname), "LanVid_%04d-%02d-%02d_%02d-%02d-%02d.ppm",
                   tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
                   tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
-    return (dir / fname).string();
+    return lanvid::fs::path_to_utf8(dir / lanvid::fs::utf8_to_path(fname));
+}
+
+void reset_imgui_mouse_after_modal() {
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMouseButtonEvent(0, false);
+        io.AddMouseButtonEvent(1, false);
+        io.AddMouseButtonEvent(2, false);
+    }
 }
 
 #if defined(_WIN32)
@@ -140,32 +158,18 @@ MonitorViewMode parse_view_mode_pref(const std::string& v) noexcept {
 
 std::string MonitorApp::ui_prefs_path() const {
     namespace fs = std::filesystem;
-#if defined(_WIN32)
-    if (const char* app = std::getenv("APPDATA"); app && *app) {
-        return (fs::path(app) / "LanVid Monitor" / "ui_prefs.txt").string();
-    }
-#elif defined(__APPLE__)
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        return (fs::path(home) / "Library" / "Application Support" / "LanVid Monitor" / "ui_prefs.txt").string();
-    }
-#else
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
-        return (fs::path(xdg) / "lanvid-monitor" / "ui_prefs.txt").string();
-    }
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        return (fs::path(home) / ".config" / "lanvid-monitor" / "ui_prefs.txt").string();
-    }
-#endif
-    return "lanvid_monitor_ui_prefs.txt";
+    const fs::path dir = lanvid::fs::user_appdata_dir("LanVid/LanVidMonitor");
+    return lanvid::fs::path_to_utf8(dir / "ui_prefs.txt");
 }
 
 void MonitorApp::save_ui_prefs() const {
     if (disable_config_io_) return;
     namespace fs = std::filesystem;
-    const fs::path p(ui_prefs_path());
+    const std::string p_utf8 = ui_prefs_path();
+    const fs::path p = lanvid::fs::utf8_to_path(p_utf8);
     std::error_code ec;
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::trunc);
+    std::ofstream out = lanvid::fs::open_ofstream_utf8(p_utf8, std::ios::trunc);
     if (!out.is_open()) return;
     out << "lang=" << (state_.lang == UiLang::En ? "en" : "uk") << "\n";
     out << "theme=" << (state_.theme == UiThemeMode::Light ? "light" : "dark") << "\n";
@@ -182,6 +186,9 @@ void MonitorApp::save_ui_prefs() const {
     out << "chronosync_mode=" << state_.chronosync_mode << "\n";
     out << "pipeline_profile=" << state_.pipeline_profile << "\n";
     out << "gimbal_tripod_no_eis=" << (state_.gimbal_tripod_no_eis ? 1 : 0) << "\n";
+    if (!state_.snapshot_dir.empty()) {
+        out << "snapshot_dir=" << state_.snapshot_dir << "\n";
+    }
     if (!state_.selected_ullc_uuid.empty()) {
         out << "selected_ullc_uuid=" << state_.selected_ullc_uuid << "\n";
     }
@@ -194,11 +201,25 @@ void MonitorApp::save_ui_prefs() const {
 }
 
 void MonitorApp::load_ui_prefs() {
+    if (state_.snapshot_dir.empty()) {
+        state_.snapshot_dir = default_snapshot_dir_utf8();
+    }
     if (disable_config_io_) return;
-    std::ifstream in(ui_prefs_path());
+    std::ifstream in = lanvid::fs::open_ifstream_utf8(ui_prefs_path());
+#if defined(_WIN32)
+    if (!in.is_open()) {
+        PWSTR roaming = nullptr;
+        if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming)) && roaming) {
+            std::filesystem::path legacy = std::filesystem::path(roaming) / L"LanVid Monitor" / L"ui_prefs.txt";
+            ::CoTaskMemFree(roaming);
+            in.open(legacy);
+        }
+    }
+#endif
     if (!in.is_open()) return;
     std::string line;
     while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         const auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq);
@@ -207,6 +228,7 @@ void MonitorApp::load_ui_prefs() {
         else if (k == "theme") state_.theme = (v == "light") ? UiThemeMode::Light : UiThemeMode::Dark;
         else if (k == "scale") state_.ui_scale = std::clamp(std::strtof(v.c_str(), nullptr), 0.75f, 1.50f);
         else if (k == "hud_pinned") state_.hud_pinned = (v == "1");
+        else if (k == "snapshot_dir" && !v.empty()) state_.snapshot_dir = v;
         else if (k == "view_mode") {
             state_.view_mode = parse_view_mode_pref(v);
             if (is_grid_view_mode(state_.view_mode)) state_.preferred_grid_mode = state_.view_mode;
@@ -416,22 +438,53 @@ void MonitorApp::set_image_profile(int profile, uint64_t now_ms) {
                    static_cast<int64_t>(state_.image_profile), 0);
 }
 
-void MonitorApp::collect_studio_diagnostics_bundle(uint64_t now_ms) {
-    namespace fs = std::filesystem;
-    fs::path dir;
+void* MonitorApp::native_window_hwnd() const noexcept {
 #if defined(_WIN32)
-    if (const char* up = std::getenv("USERPROFILE"); up && *up) {
-        dir = fs::path(up) / "Documents" / "LanVid Monitor";
-    }
-#else
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        dir = fs::path(home) / "Documents" / "LanVid Monitor";
+    if (window_) {
+        return SDL_GetPointerProperty(SDL_GetWindowProperties(window_),
+                                      SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
     }
 #endif
-    if (dir.empty()) dir = fs::current_path();
+    return nullptr;
+}
+
+void MonitorApp::pick_snapshot_folder(uint64_t now_ms) {
+    const std::string init_dir = state_.snapshot_dir.empty() ? default_snapshot_dir_utf8() : state_.snapshot_dir;
+    const std::string chosen = lanvid::fs::native_pick_folder_dialog(
+        native_window_hwnd(),
+        state_.lang == UiLang::Uk ? "Виберіть папку для знімків" : "Select Snapshots Folder",
+        init_dir);
+    reset_imgui_mouse_after_modal();
+    if (!chosen.empty()) {
+        state_.snapshot_dir = chosen;
+        save_ui_prefs();
+        state_.show_toast(
+            (state_.lang == UiLang::Uk ? "Папку знімків оновлено: " : "Snapshots folder updated: ") + chosen,
+            now_ms);
+    }
+}
+
+void MonitorApp::open_snapshot_folder(uint64_t now_ms) {
+    const std::string dir_utf8 = state_.snapshot_dir.empty() ? default_snapshot_dir_utf8() : state_.snapshot_dir;
+    std::error_code ec;
+    std::filesystem::create_directories(lanvid::fs::utf8_to_path(dir_utf8), ec);
+#if defined(_WIN32)
+    const std::wstring wdir = lanvid::fs::utf8_to_wide(dir_utf8);
+    ::ShellExecuteW(static_cast<HWND>(native_window_hwnd()), L"open", wdir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    state_.show_toast(
+        (state_.lang == UiLang::Uk ? "Відкрито папку знімків: " : "Opened snapshots folder: ") + dir_utf8,
+        now_ms);
+#else
+    (void)now_ms;
+#endif
+}
+
+void MonitorApp::collect_studio_diagnostics_bundle(uint64_t now_ms) {
+    namespace fs = std::filesystem;
+    const fs::path dir = lanvid::fs::user_documents_dir("LanVid Monitor");
     std::error_code ec;
     fs::create_directories(dir, ec);
-    const std::string out_path = (dir / "studio_bundle.lvdiag").string();
+    const std::string out_path = lanvid::fs::path_to_utf8(dir / "studio_bundle.lvdiag");
 
     std::vector<lvm::diag::StudioPeerTarget> peers;
     std::vector<std::string> seen_hosts;
@@ -479,17 +532,7 @@ void MonitorApp::collect_studio_diagnostics_bundle(uint64_t now_ms) {
 
 void MonitorApp::export_diagnostics_file(uint64_t now_ms) {
     namespace fs = std::filesystem;
-    fs::path dir;
-#if defined(_WIN32)
-    if (const char* up = std::getenv("USERPROFILE"); up && *up) {
-        dir = fs::path(up) / "Documents" / "LanVid Monitor";
-    }
-#else
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        dir = fs::path(home) / "Documents" / "LanVid Monitor";
-    }
-#endif
-    if (dir.empty()) dir = fs::current_path();
+    const fs::path dir = lanvid::fs::user_documents_dir("LanVid Monitor");
     std::error_code ec;
     fs::create_directories(dir, ec);
 
@@ -504,12 +547,20 @@ void MonitorApp::export_diagnostics_file(uint64_t now_ms) {
     std::snprintf(fname, sizeof(fname), "LanVidMonitor_%04d%02d%02d_%02d%02d%02d.lvdiag",
                   tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
                   tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
-    const std::string out_path = (dir / fname).string();
+    std::string out_path = lanvid::fs::native_save_file_dialog(
+        native_window_hwnd(),
+        state_.lang == UiLang::Uk ? "Зберегти звіт діагностики" : "Save Diagnostics Report",
+        lanvid::fs::path_to_utf8(dir),
+        fname,
+        { { "LanVid Diagnostics (*.lvdiag)", "*.lvdiag" } },
+        "lvdiag");
+    reset_imgui_mouse_after_modal();
+    if (out_path.empty()) return;
     if (lv_diag_export_report(out_path.c_str(), nullptr) != 0) {
         state_.flight_diag_last_export = out_path;
         state_.show_toast(state_.lang == UiLang::Uk
-                              ? ("Діагностику збережено: " + std::string(fname))
-                              : ("Diagnostics exported: " + std::string(fname)),
+                              ? ("Діагностику збережено: " + out_path)
+                              : ("Diagnostics exported: " + out_path),
                           now_ms);
     } else {
         state_.show_toast(state_.lang == UiLang::Uk
@@ -3292,7 +3343,7 @@ void MonitorApp::restart_with_config(const LvmConfig& next, uint64_t now_ms) {
 }
 
 void MonitorApp::save_snapshot(uint64_t now_ms) {
-    const std::string path = default_snapshot_path();
+    const std::string path = build_snapshot_path(state_.snapshot_dir);
 #if defined(_WIN32)
     if (d3d_dev_ && d3d_ctx_ && active_display_video_texture().save_ppm_d3d11(d3d_dev_, d3d_ctx_, path.c_str())) {
         state_.show_toast(std::string(tr(state_.lang, Str::ToastSnapshotSaved)) + ": " + path, now_ms);
@@ -3706,6 +3757,12 @@ void MonitorApp::tick_and_render(uint64_t now_ms) {
         };
         tcbs.on_collect_studio_bundle = [&]() {
             collect_studio_diagnostics_bundle(now_ms);
+        };
+        tcbs.on_pick_snapshot_dir = [&]() {
+            pick_snapshot_folder(now_ms);
+        };
+        tcbs.on_open_snapshot_dir = [&]() {
+            open_snapshot_folder(now_ms);
         };
         render_telemetry_view(state_, pal, fonts_, tcbs);
     }

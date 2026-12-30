@@ -1,4 +1,5 @@
 #include "app/video_texture.hpp"
+#include <lanvid/fs_utf8.hpp>
 
 #include <cstdio>
 #include <cstring>
@@ -193,7 +194,7 @@ bool VideoTexture::save_ppm_d3d11(ID3D11Device* dev, ID3D11DeviceContext* ctx, c
         return false;
     }
 
-    FILE* fp = std::fopen(path, "wb");
+    FILE* fp = lanvid::fs::wfopen_utf8(path ? std::string_view(path) : std::string_view{}, "wb");
     if (!fp) {
         ctx->Unmap(staging, 0);
         staging->Release();

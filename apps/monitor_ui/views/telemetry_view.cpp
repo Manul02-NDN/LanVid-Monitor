@@ -712,6 +712,36 @@ void render_telemetry_view(AppState& state, const StudioPalette& pal, const Stud
                 if (cbs.on_collect_studio_bundle) cbs.on_collect_studio_bundle();
             }
         }
+
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+
+        // 7. Snapshot Folder & Explorer Shortcut (UTF-16 Native Dialog)
+        {
+            ImGui::TextColored(pal.text_primary, "%s",
+                               state.lang == UiLang::Uk ? "Папка знімків (Snapshot)"
+                                                        : "Snapshots Folder");
+            if (!state.snapshot_dir.empty()) {
+                if (fonts.small) ImGui::PushFont(fonts.small);
+                ImGui::TextColored(pal.text_muted, "%s", state.snapshot_dir.c_str());
+                if (fonts.small) ImGui::PopFont();
+            }
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            if (studio_secondary_button(
+                    "##btn_pick_snap_dir",
+                    state.lang == UiLang::Uk ? "Папка знімків..." : "Snapshots Folder...",
+                    pal, 30.0f)) {
+                if (cbs.on_pick_snapshot_dir) cbs.on_pick_snapshot_dir();
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            if (studio_secondary_button(
+                    "##btn_open_snap_dir",
+                    state.lang == UiLang::Uk ? "Відкрити папку знімків" : "Open Snapshots Folder",
+                    pal, 30.0f)) {
+                if (cbs.on_open_snapshot_dir) cbs.on_open_snapshot_dir();
+            }
+        }
     }
     end_studio_card();
     ImGui::EndGroup();

@@ -9,6 +9,7 @@
 
 #include "common/util.hpp"
 #include "lanvid_monitor/monitor_c_api.h"
+#include <lanvid/fs_utf8.hpp>
 
 namespace lvm {
 
@@ -182,28 +183,8 @@ bool parse_flat_object(const std::string& json, std::unordered_map<std::string, 
 
 std::string ConfigStore::default_config_path() {
     namespace fs = std::filesystem;
-#if defined(_WIN32)
-    if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
-        return (fs::path(appdata) / "LanVid Monitor" / "config.json").string();
-    }
-    if (const char* home = std::getenv("USERPROFILE"); home && *home) {
-        return (fs::path(home) / "AppData" / "Roaming" / "LanVid Monitor" / "config.json").string();
-    }
-    return "lanvid_monitor_config.json";
-#elif defined(__APPLE__)
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        return (fs::path(home) / "Library" / "Application Support" / "LanVid Monitor" / "config.json").string();
-    }
-    return "lanvid_monitor_config.json";
-#else
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
-        return (fs::path(xdg) / "lanvid-monitor" / "config.json").string();
-    }
-    if (const char* home = std::getenv("HOME"); home && *home) {
-        return (fs::path(home) / ".config" / "lanvid-monitor" / "config.json").string();
-    }
-    return "lanvid_monitor_config.json";
-#endif
+    const fs::path dir = lanvid::fs::user_appdata_dir("LanVid/LanVidMonitor");
+    return lanvid::fs::path_to_utf8(dir / "config.json");
 }
 
 std::string ConfigStore::serialize_json(const LvmConfig& cfg) {
@@ -319,7 +300,17 @@ bool ConfigStore::deserialize_json(const std::string& json, LvmConfig& out_cfg) 
 bool ConfigStore::load(const std::string& path, LvmConfig& out_cfg) {
     const std::string target = path.empty() ? default_config_path() : path;
     if (target == "none") return false;
-    std::ifstream in(target, std::ios::binary);
+    std::ifstream in = lanvid::fs::open_ifstream_utf8(target, std::ios::binary);
+#if defined(_WIN32)
+    if (!in.is_open() && path.empty()) {
+        PWSTR roaming = nullptr;
+        if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming)) && roaming) {
+            std::filesystem::path legacy = std::filesystem::path(roaming) / L"LanVid Monitor" / L"config.json";
+            ::CoTaskMemFree(roaming);
+            in.open(legacy, std::ios::binary);
+        }
+    }
+#endif
     if (!in.is_open()) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
@@ -332,13 +323,13 @@ bool ConfigStore::save(const std::string& path, const LvmConfig& cfg) {
 
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path target(target_str);
+    const fs::path target = lanvid::fs::utf8_to_path(target_str);
     if (target.has_parent_path()) {
         fs::create_directories(target.parent_path(), ec);
     }
 
-    const fs::path tmp = target.string() + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    const fs::path tmp = lanvid::fs::utf8_to_path(target_str + ".tmp");
+    std::ofstream out = lanvid::fs::open_ofstream_utf8(target_str + ".tmp", std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return false;
     const std::string payload = serialize_json(cfg);
     out.write(payload.data(), std::streamsize(payload.size()));

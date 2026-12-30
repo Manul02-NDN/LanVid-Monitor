@@ -67,6 +67,7 @@ set_target_properties(lanvid_monitor_core_static PROPERTIES
 target_include_directories(lanvid_monitor_core_static
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../sdk-win64/include>
     $<INSTALL_INTERFACE:include>
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -78,6 +79,9 @@ target_link_libraries(lanvid_monitor_core_static
   PRIVATE
     ${LVM_PLATFORM_LIBS}
 )
+if(WIN32)
+  target_link_libraries(lanvid_monitor_core_static PUBLIC shell32 ole32 uuid)
+endif()
 lvm_configure_target(lanvid_monitor_core_static)
 
 # ---- Shared C ABI library (for future frontends via C ABI / FFI) ----
@@ -97,6 +101,7 @@ if(LVM_BUILD_SHARED)
   target_include_directories(lanvid_monitor_core
     PUBLIC
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../sdk-win64/include>
       $<INSTALL_INTERFACE:include>
     PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -108,6 +113,9 @@ if(LVM_BUILD_SHARED)
     PRIVATE
       ${LVM_PLATFORM_LIBS}
   )
+  if(WIN32)
+    target_link_libraries(lanvid_monitor_core PUBLIC shell32 ole32 uuid)
+  endif()
   lvm_configure_target(lanvid_monitor_core)
   lvm_apply_runtime_rpath(lanvid_monitor_core)
   lvm_copy_windows_runtime_dlls(lanvid_monitor_core)
@@ -172,6 +180,7 @@ if(LVM_BUILD_TESTS)
   lvm_add_test_target(test_lanvid_loopback  tests/test_lanvid_loopback.cpp)
   lvm_add_test_target(test_vcam_and_9streams tests/test_vcam_and_9streams.cpp)
   lvm_add_test_target(test_universal_tally_all_transports_and_vcam tests/test_universal_tally_all_transports_and_vcam.cpp)
+  lvm_add_test_target(test_monitor_cyrillic_paths_and_zero_cwd_writes tests/test_monitor_cyrillic_paths_and_zero_cwd_writes.cpp)
   if(EXISTS "${ULLC_CODEC_DIR}/libullc/include/ullc/d3d11_receiver.hpp")
     target_include_directories(test_universal_tally_all_transports_and_vcam PRIVATE "${ULLC_CODEC_DIR}/libullc/include")
     target_compile_definitions(test_universal_tally_all_transports_and_vcam PRIVATE LVM_HAS_ULLC_HEADERS=1)

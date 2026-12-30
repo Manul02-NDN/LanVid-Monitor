@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,13 +81,13 @@ inline bool write_ppm_p6(const std::string& path, const uint8_t* data, int32_t w
 
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path target(path);
+    const fs::path target = lanvid::fs::utf8_to_path(path);
     if (target.has_parent_path()) {
         fs::create_directories(target.parent_path(), ec);
     }
 
-    const fs::path tmp = target.string() + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    const fs::path tmp = lanvid::fs::utf8_to_path(path + ".tmp");
+    std::ofstream out = lanvid::fs::open_ofstream_utf8(path + ".tmp", std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return false;
 
     char header[64];

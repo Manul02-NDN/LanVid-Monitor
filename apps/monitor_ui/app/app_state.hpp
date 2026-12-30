@@ -268,6 +268,7 @@ struct AppState {
     std::vector<LvmAudioDevice> audio_devices;
     std::vector<LvmLanPeer> scanned_peers;
     std::string qr_uri;
+    std::string snapshot_dir;
 
     TelemetryHistory history;
     uint64_t last_sample_ms = 0;

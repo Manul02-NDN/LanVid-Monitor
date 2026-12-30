@@ -25,6 +25,8 @@ struct TelemetryViewCallbacks {
     std::function<void(bool)> on_diag_toggle;
     std::function<void()> on_diag_export;
     std::function<void()> on_collect_studio_bundle;
+    std::function<void()> on_pick_snapshot_dir;
+    std::function<void()> on_open_snapshot_dir;
 };
 
 void render_telemetry_view(AppState& state, const StudioPalette& pal, const StudioFonts& fonts,

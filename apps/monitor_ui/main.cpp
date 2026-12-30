@@ -30,6 +30,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 #include <string>
 #include <thread>
 #include <vector>
@@ -641,7 +642,7 @@ int main(int argc, char** argv) {
     }
 
     if (!stats_out_path.empty()) {
-        std::ofstream out(stats_out_path, std::ios::trunc);
+        std::ofstream out = lanvid::fs::open_ofstream_utf8(stats_out_path, std::ios::trunc);
         if (out.is_open()) {
             out << "render_frames=" << frame_count << "\n";
             out << "video_has_frame=" << (app.video_texture().has_frame() ? 1 : 0) << "\n";

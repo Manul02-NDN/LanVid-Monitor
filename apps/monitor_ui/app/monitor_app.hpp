@@ -140,6 +140,9 @@ private:
     void set_image_profile(int profile, uint64_t now_ms);
     void export_diagnostics_file(uint64_t now_ms);
     void collect_studio_diagnostics_bundle(uint64_t now_ms);
+    void pick_snapshot_folder(uint64_t now_ms);
+    void open_snapshot_folder(uint64_t now_ms);
+    void* native_window_hwnd() const noexcept;
 
 #if defined(_WIN32) && defined(LVM_HAS_ULLC_D3D11)
     void start_ullc_for_camera(const DiscoveredUllcCamera& cam);

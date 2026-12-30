@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -208,9 +209,9 @@ inline StudioBundleResult collect_studio_bundle(const std::string& output_path,
     // 1. Export local Flight Recorder snapshot via temporary path
     {
         std::error_code ec;
-        const std::filesystem::path tmp =
-            std::filesystem::path(output_path).parent_path() / "_lvdiag_local_tmp.lvdiag";
-        if (lv_diag_export_report(tmp.string().c_str(), nullptr) != 0) {
+        const std::filesystem::path out_p = lanvid::fs::utf8_to_path(output_path);
+        const std::filesystem::path tmp = out_p.parent_path() / L"_lvdiag_local_tmp.lvdiag";
+        if (lv_diag_export_report(lanvid::fs::path_to_utf8(tmp).c_str(), nullptr) != 0) {
             std::string local_json = detail::read_file_text(tmp);
             (void)std::filesystem::remove(tmp, ec);
             if (!local_json.empty()) {
@@ -267,7 +268,7 @@ inline StudioBundleResult collect_studio_bundle(const std::string& output_path,
 
     // Final defense-in-depth sanitization pass over the entire bundle before writing to disk
     const std::string final_clean = detail::sanitize_copy(oss.str());
-    std::ofstream ofs(output_path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs = lanvid::fs::open_ofstream_utf8(output_path, std::ios::binary | std::ios::trunc);
     if (!ofs) return res;
     ofs.write(final_clean.data(), static_cast<std::streamsize>(final_clean.size()));
     ofs.close();
