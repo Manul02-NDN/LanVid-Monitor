@@ -51,7 +51,7 @@ void render_top_bar(AppState& state, const StudioPalette& pal, const StudioFonts
     float files_end_x = brand_end_x;
     {
         const float fbtn_h = 28.0f;
-        const char* files_lbl = (state.lang == UiLang::Uk) ? "Файли v" : "Files v";
+        const char* files_lbl = (state.lang == UiLang::Uk) ? "Файли ▾" : "Files ▾";
         const ImVec2 flsz = ImGui::CalcTextSize(files_lbl);
         const float files_w = flsz.x + 18.0f;
         const ImVec2 fa(files_end_x, cy - fbtn_h * 0.5f);

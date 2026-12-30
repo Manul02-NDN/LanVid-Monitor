@@ -144,6 +144,24 @@ std::string find_system_cyrillic_font() {
     return {};
 }
 
+std::string find_system_symbol_font() {
+    namespace fs = std::filesystem;
+    const std::vector<const char*> candidates = {
+#if defined(_WIN32)
+        "C:/Windows/Fonts/seguisym.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Apple Symbols.ttf",
+#else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+#endif
+    };
+    for (const char* path : candidates) {
+        std::error_code ec;
+        if (fs::exists(path, ec)) return std::string(path);
+    }
+    return {};
+}
+
 }  // namespace
 
 const StudioPalette& get_palette(UiThemeMode mode) noexcept {
@@ -217,15 +235,43 @@ StudioFonts load_studio_fonts(float pixel_density) {
 
     const float density = std::clamp(pixel_density, 1.0f, 3.0f);
     const std::string font_path = find_system_cyrillic_font();
+    const std::string sym_font_path = find_system_symbol_font();
 
-    static const ImWchar kGlyphRanges[] = {
-        0x0020, 0x00FF,  // Basic Latin + Latin Supplement
-        0x0400, 0x052F,  // Cyrillic + Ukrainian (І, Ї, Є, Ґ, і, ї, є, ґ)
-        0x2000, 0x206F,  // General Punctuation (·, –, —, …)
-        0x2190, 0x21FF,  // Arrows (→, ←, ↑, ↓)
-        0x25A0, 0x25FF,  // Geometric shapes
-        0,
-    };
+    static ImVector<ImWchar> s_base_ranges;
+    static ImVector<ImWchar> s_sym_ranges;
+    if (s_base_ranges.empty()) {
+        static const ImWchar kExtraRanges[] = {
+            0x00A0, 0x00FF,  // Latin-1 Supplement («, », ·, ×)
+            0x0400, 0x052F,  // Cyrillic + Ukrainian (І, Ї, Є, Ґ, і, ї, є, ґ)
+            0x2010, 0x205E,  // General Punctuation (–, —, …, •, quotes)
+            0x2100, 0x218F,  // Letterlike Symbols (№ U+2116)
+            0x2190, 0x21FF,  // Arrows (←, →, ↑, ↓)
+            0x2200, 0x22FF,  // Mathematical Operators
+            0x2300, 0x23FF,  // Misc Technical (⏺)
+            0x25A0, 0x25FF,  // Geometric Shapes (■, ▲, ▸, ▼, ▾, ●, ◯)
+            0x2600, 0x27BF,  // Misc Symbols & Dingbats (★, ⚙, ⚠, ⚡, ✓, ✔, ✕, ✖)
+            0,
+        };
+        ImFontGlyphRangesBuilder base_b;
+        base_b.AddRanges(io.Fonts->GetGlyphRangesDefault());
+        base_b.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
+        base_b.AddRanges(kExtraRanges);
+        base_b.BuildRanges(&s_base_ranges);
+
+        static const ImWchar kSymOnlyRanges[] = {
+            0x2010, 0x205E,
+            0x2100, 0x218F,
+            0x2190, 0x21FF,
+            0x2200, 0x22FF,
+            0x2300, 0x23FF,
+            0x25A0, 0x25FF,
+            0x2600, 0x27BF,
+            0,
+        };
+        ImFontGlyphRangesBuilder sym_b;
+        sym_b.AddRanges(kSymOnlyRanges);
+        sym_b.BuildRanges(&s_sym_ranges);
+    }
 
     auto add_font = [&](float px) -> ImFont* {
         ImFontConfig cfg;
@@ -234,7 +280,16 @@ StudioFonts load_studio_fonts(float pixel_density) {
         cfg.PixelSnapH = true;
         cfg.RasterizerDensity = density;
         if (!font_path.empty()) {
-            if (ImFont* f = io.Fonts->AddFontFromFileTTF(font_path.c_str(), px, &cfg, kGlyphRanges)) {
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(font_path.c_str(), px, &cfg, s_base_ranges.Data)) {
+                if (!sym_font_path.empty()) {
+                    ImFontConfig scfg;
+                    scfg.MergeMode = true;
+                    scfg.OversampleH = 2;
+                    scfg.OversampleV = 2;
+                    scfg.PixelSnapH = true;
+                    scfg.RasterizerDensity = density;
+                    io.Fonts->AddFontFromFileTTF(sym_font_path.c_str(), px, &scfg, s_sym_ranges.Data);
+                }
                 return f;
             }
         }
@@ -249,6 +304,24 @@ StudioFonts load_studio_fonts(float pixel_density) {
     fonts.kpi = add_font(28.0f);
     io.FontDefault = fonts.regular;
     return fonts;
+}
+
+std::string find_system_symbol_font() {
+    namespace fs = std::filesystem;
+    const std::vector<const char*> candidates = {
+#if defined(_WIN32)
+        "C:/Windows/Fonts/seguisym.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Apple Symbols.ttf",
+#else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+#endif
+    };
+    for (const char* path : candidates) {
+        std::error_code ec;
+        if (fs::exists(path, ec)) return std::string(path);
+    }
+    return {};
 }
 
 }  // namespace lvm::ui

@@ -165,3 +165,21 @@ if(WIN32 AND TARGET SDL3::SDL3)
     COMMAND_EXPAND_LISTS
   )
 endif()
+
+if(LVM_BUILD_TESTS)
+  add_executable(test_monitor_ui_glyph_coverage
+    ${CMAKE_SOURCE_DIR}/tests/test_monitor_ui_glyph_coverage.cpp
+    theme/studio_theme.cpp
+  )
+  target_include_directories(test_monitor_ui_glyph_coverage PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/src"
+  )
+  target_link_libraries(test_monitor_ui_glyph_coverage PRIVATE lvm_imgui)
+  target_compile_definitions(test_monitor_ui_glyph_coverage PRIVATE
+    LVM_MONITOR_UI_SRC_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  lvm_configure_target(test_monitor_ui_glyph_coverage)
+  add_test(NAME test_monitor_ui_glyph_coverage COMMAND test_monitor_ui_glyph_coverage)
+endif()
