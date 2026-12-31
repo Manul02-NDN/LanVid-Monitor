@@ -1057,11 +1057,27 @@ void MonitorApp::sync_grid_receivers() {
     }
 
     // 1. Preserve live running tile assignments across transient mDNS jitter (~9.6 s grace)
+    // 1. Preserve live OR async-starting tile assignments across transient mDNS jitter (~9.6 s grace)
+    //    and strictly deduplicate so a single camera stream_id can NEVER occupy two grid slots!
     std::array<const DiscoveredUllcCamera*, kMaxGridSlots> assigned{};
     assigned.fill(nullptr);
     for (size_t i = 0; i < kMaxGridSlots; ++i) {
         auto& slot = grid_slots_[i];
-        if (!slot.engine || slot.stream_id == 0) continue;
+        if ((!slot.engine && !slot.async_starting) || slot.stream_id == 0) continue;
+
+        // Deduplicate if an earlier slot already holds this stream_id
+        bool dup = false;
+        for (size_t j = 0; j < i; ++j) {
+            if ((grid_slots_[j].engine || grid_slots_[j].async_starting) &&
+                grid_slots_[j].stream_id == slot.stream_id) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            stop_grid_tile(int(i), true);
+            continue;
+        }
 
         const bool stopped = std::find(manually_stopped_keys_.begin(),
                                        manually_stopped_keys_.end(),
@@ -1081,7 +1097,7 @@ void MonitorApp::sync_grid_receivers() {
         if (match) {
             slot.missed_disc_scans = 0;
             assigned[i] = match;
-        } else if (++slot.missed_disc_scans < 6u) {
+        } else if (slot.async_starting || ++slot.missed_disc_scans < 6u) {
             continue;
         } else {
             stop_grid_tile(int(i), true);
@@ -1093,7 +1109,7 @@ void MonitorApp::sync_grid_receivers() {
     auto is_already_placed = [&](uint16_t sid) {
         for (size_t i = 0; i < kMaxGridSlots; ++i) {
             if ((assigned[i] && assigned[i]->stream_id == sid) ||
-                (grid_slots_[i].engine && grid_slots_[i].stream_id == sid)) {
+                ((grid_slots_[i].engine || grid_slots_[i].async_starting) && grid_slots_[i].stream_id == sid)) {
                 return true;
             }
         }
@@ -1105,7 +1121,7 @@ void MonitorApp::sync_grid_receivers() {
         if (is_already_placed(c->stream_id)) continue;
         for (size_t i = 0; i < kMaxGridSlots; ++i) {
             if (state_.pinned_slot_keys[i] == c->uuid &&
-                !assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].active_lvsp) {
+                !assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].async_starting && !grid_slots_[i].active_lvsp) {
                 assigned[i] = c;
                 break;
             }
@@ -1117,7 +1133,7 @@ void MonitorApp::sync_grid_receivers() {
         if (is_already_placed(c->stream_id)) continue;
         int chosen = -1;
         for (size_t i = 0; i < kMaxGridSlots; ++i) {
-            if (!assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].active_lvsp &&
+            if (!assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].async_starting && !grid_slots_[i].active_lvsp &&
                 state_.pinned_slot_keys[i].empty()) {
                 chosen = int(i);
                 break;
@@ -1125,7 +1141,7 @@ void MonitorApp::sync_grid_receivers() {
         }
         if (chosen < 0) {
             for (size_t i = 0; i < kMaxGridSlots; ++i) {
-                if (!assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].active_lvsp) {
+                if (!assigned[i] && !grid_slots_[i].engine && !grid_slots_[i].async_starting && !grid_slots_[i].active_lvsp) {
                     chosen = int(i);
                     break;
                 }
