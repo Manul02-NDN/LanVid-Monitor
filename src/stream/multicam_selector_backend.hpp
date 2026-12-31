@@ -14,6 +14,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -123,18 +124,18 @@ private:
 #pragma warning(disable : 4324)
 #endif
     struct SpscPacketRing {
-        static constexpr uint32_t kCapacity = 256u;
-        static constexpr uint32_t kMask     = kCapacity - 1u;
+        explicit SpscPacketRing(uint32_t cap = 512u)
+            : capacity(cap), mask(cap - 1u), slots(cap) {}
 
         bool push(const uint8_t* pkt, uint16_t len, uint16_t dst_port) noexcept {
             if (!pkt || len == 0u || len > sizeof(SpscPacketSlot::data)) return false;
             const uint32_t h = head.load(std::memory_order_relaxed);
             const uint32_t t = tail.load(std::memory_order_acquire);
-            if ((h - t) >= kCapacity) {
+            if ((h - t) >= capacity) {
                 dropped.fetch_add(1u, std::memory_order_relaxed);
                 return false;
             }
-            auto& slot = slots[h & kMask];
+            auto& slot = slots[h & mask];
             slot.len = len;
             slot.dst_port = dst_port;
             std::memcpy(slot.data, pkt, len);
@@ -146,7 +147,7 @@ private:
             const uint32_t t = tail.load(std::memory_order_relaxed);
             const uint32_t h = head.load(std::memory_order_acquire);
             if (t == h) return false;
-            const auto& slot = slots[t & kMask];
+            const auto& slot = slots[t & mask];
             out.len = slot.len;
             out.dst_port = slot.dst_port;
             std::memcpy(out.data, slot.data, slot.len);
@@ -154,10 +155,12 @@ private:
             return true;
         }
 
+        const uint32_t capacity;
+        const uint32_t mask;
         alignas(64) std::atomic<uint32_t> head{0u};
         alignas(64) std::atomic<uint32_t> tail{0u};
         std::atomic<uint64_t> dropped{0u};
-        std::array<SpscPacketSlot, kCapacity> slots{};
+        std::vector<SpscPacketSlot> slots;
     };
 #if defined(_MSC_VER)
 #pragma warning(pop)

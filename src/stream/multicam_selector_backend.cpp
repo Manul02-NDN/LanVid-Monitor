@@ -306,7 +306,7 @@ LvmErrorCode MultiCamSelectorBackend::start(const LvmConfig& cfg, FrameMailbox* 
     last_decoded_frame_us_.store(0, std::memory_order_release);
     audio_peak_dbfs_.store(-120.0f, std::memory_order_release);
 
-    selected_spsc_ = std::make_unique<SpscPacketRing>();
+    selected_spsc_ = std::make_unique<SpscPacketRing>(4096u);
     for (size_t i = 0; i < kMaxDemuxSlots; ++i) {
         slot_mailboxes_[i].clear();
         slot_audio_peak_dbfs_[i].store(-120.0f, std::memory_order_relaxed);
@@ -314,7 +314,7 @@ LvmErrorCode MultiCamSelectorBackend::start(const LvmConfig& cfg, FrameMailbox* 
         aux_dst_ips_[i].store(0, std::memory_order_relaxed);
         aux_dst_ports_[i].store(0, std::memory_order_relaxed);
         aux_loopback_ports_[i].store(0, std::memory_order_relaxed);
-        spsc_rings_[i] = std::make_unique<SpscPacketRing>();
+        spsc_rings_[i] = std::make_unique<SpscPacketRing>(512u);
     }
 
     chronosync_open_ = (lv_chronosync_open(&chronosync_, 1) != 0);
@@ -709,7 +709,7 @@ void MultiCamSelectorBackend::dispatch_loop() {
     while (!stop_demux_.load(std::memory_order_acquire)) {
         bool did_work = false;
         if (selected_spsc_) {
-            for (int b = 0; b < 128 && selected_spsc_->pop(pkt); ++b) {
+            for (int b = 0; b < 512 && selected_spsc_->pop(pkt); ++b) {
                 did_work = true;
                 if (pkt.dst_port != 0u) {
                     dst.sin_port = htons(pkt.dst_port);
