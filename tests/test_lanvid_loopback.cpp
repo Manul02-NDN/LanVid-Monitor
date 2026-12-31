@@ -252,10 +252,16 @@ void test_multicam_two_sources_selection_and_live_switch() {
 
 void test_direct_receiver_h264_codec() {
     const auto info = lvm::Monitor::runtime_info();
-    if (std::strstr(info.supported_codecs_json, "H264") == nullptr &&
-        std::strstr(info.supported_codecs_json, "H.264") == nullptr &&
-        std::strstr(info.supported_codecs_json, "h264") == nullptr) {
-        std::printf("[skip] H.264 codec not available on this host\n");
+    const char* h264_pos = std::strstr(info.supported_codecs_json, "\"name\":\"H264\"");
+    if (!h264_pos) h264_pos = std::strstr(info.supported_codecs_json, "H.264");
+    const char* h264_end = h264_pos ? std::strchr(h264_pos, '}') : nullptr;
+    const std::string h264_entry =
+        (h264_pos && h264_end && h264_end > h264_pos)
+            ? std::string(h264_pos, static_cast<size_t>(h264_end - h264_pos))
+            : std::string();
+    if (h264_entry.find("\"encoder\":true") == std::string::npos ||
+        h264_entry.find("\"decoder\":true") == std::string::npos) {
+        std::printf("[skip] H.264 encoder+decoder not available on this host\n");
         return;
     }
 
