@@ -91,7 +91,7 @@ std::string default_snapshot_dir_utf8() {
 std::string build_snapshot_path(const std::string& custom_dir_utf8) {
     namespace fs = std::filesystem;
     fs::path dir = custom_dir_utf8.empty()
-        ? lanvid::fs::user_documents_dir("LanVid Monitor/Snapshots")
+        ? lanvid::fs::utf8_to_path(lanvid::fs::user_documents_dir("LanVid Monitor/Snapshots"))
         : lanvid::fs::utf8_to_path(custom_dir_utf8);
     std::error_code ec;
     fs::create_directories(dir, ec);
