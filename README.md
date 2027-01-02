@@ -1,16 +1,16 @@
-# LanVid Monitor `v6.5.0` — 9-Камерний Студійний Мультив'юер та Віртуальні Камери `LanVid Cam 1..9`
+# LanVid Monitor `v6.5.1` — 9-Камерний Студійний Мультив'юер та Віртуальні Камери `LanVid Cam 1..9`
 
-[![Suite Release](https://img.shields.io/badge/LanVid_Suite-v6.5.0-0A84FF?style=flat-square&logo=github)](https://github.com/Manul02-NDN/lanvid/releases/latest)
+[![Suite Release](https://img.shields.io/badge/LanVid_Suite-v6.5.1-0A84FF?style=flat-square&logo=github)](https://github.com/Manul02-NDN/lanvid/releases/latest)
 [![Codec](https://img.shields.io/badge/ULLC_v12.2-Zero--Copy_D3D11%2FMetal-2EA043?style=flat-square)](https://github.com/Manul02-NDN/ullc-codec)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-> **English Summary:** **LanVid Monitor** (shipped in **LanVid & CrossLink Studio Suite v6.5.0**) is a cross-platform (`Windows x64`, `macOS arm64`, `Linux x86_64`) 9-camera broadcast multiviewer (`3×3`, `2×2`, `Solo 1×1`), remote optical camera controller, and 9-slot Windows DirectShow Virtual Camera bridge (`LanVidVirtualCam.dll` -> `LanVid Cam 1..9`) built over `ULLC v12.2` Zero-Copy GPU pipelines and `LVSP v1`, with full Ukrainian/English UI, UTF-16 Cyrillic path support, and `SSE4.2+` hardware compatibility.
+> **English Summary:** **LanVid Monitor** (shipped in **LanVid & CrossLink Studio Suite v6.5.1**) is a cross-platform (`Windows x64`, `macOS arm64`, `Linux x86_64`) 9-camera broadcast multiviewer (`3×3`, `2×2`, `Solo 1×1`), remote optical camera controller, and 9-slot Windows DirectShow Virtual Camera bridge (`LanVidVirtualCam.dll` -> `LanVid Cam 1..9`) built over `ULLC v12.2` Zero-Copy GPU pipelines and `LVSP v1`, with full Ukrainian/English UI, UTF-16 Cyrillic path support, and `SSE4.2+` hardware compatibility.
 
-**LanVid Monitor** — нативний кросплатформний 9-камерний мультив'юер режисера, контролер дистанційної оптики камер та міст віртуальних камер ОС (`LanVid Cam 1..9`) зі складу **[LanVid & CrossLink Studio Suite v6.5.0](https://github.com/Manul02-NDN/lanvid/releases/latest)**.
+**LanVid Monitor** — нативний кросплатформний 9-камерний мультив'юер режисера, контролер дистанційної оптики камер та міст віртуальних камер ОС (`LanVid Cam 1..9`) зі складу **[LanVid & CrossLink Studio Suite v6.5.1](https://github.com/Manul02-NDN/lanvid/releases/latest)**.
 
 ---
 
-## Завантаження готових інсталяторів (`Suite v6.5.0`)
+## Завантаження готових інсталяторів (`Suite v6.5.1`)
 
 - **Windows x64 (`SSE4.2+` / `AVX2`):** **[`LanVid-Suite-Windows-x64-Setup.exe`](https://github.com/Manul02-NDN/lanvid/releases/latest/download/LanVid-Suite-Windows-x64-Setup.exe)** (`LanVidMonitor.exe`, `LanVidVirtualCam.dll`, `lanvid_monitor_cli.exe`)
 - **macOS (`Apple Silicon arm64`):** **[`LanVid-Suite-macOS.pkg`](https://github.com/Manul02-NDN/lanvid/releases/latest/download/LanVid-Suite-macOS.pkg)** · **[`LanVid-Suite-macOS.dmg`](https://github.com/Manul02-NDN/lanvid/releases/latest/download/LanVid-Suite-macOS.dmg)**
